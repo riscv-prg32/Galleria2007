@@ -9,8 +9,9 @@ Order matters: the position in each list is the numeric id. Append new
 entries at the end of a list to keep existing generated data stable.
 """
 
-# Wall/flat texture ids: (name, pattern, material). Patterns are 32x32
-# 4-bit luminance images; materials are 16-step colour ramps.
+# Wall/flat texture ids: (name, pattern, material). Patterns are 64x64
+# 4-bit luminance images (2 cm per texel, with 32x32 and 16x16 mip levels);
+# materials are 16-step colour ramps.
 TEXTURES = [
     ("TUF_A", "ROUGH", "TUF"),
     ("TUF_B", "ROUGH", "TUF_DARK"),
@@ -25,24 +26,41 @@ TEXTURES = [
     ("CEILING_TUF", "ROUGH", "TUF_DARK"),
     ("WATER_DARK", "WATER", "WATER"),
     ("METAL_RUST", "METAL", "RUST"),
+    ("TUF_STRATA", "STRATA", "TUF"),
+    ("TUF_STRATA_DARK", "STRATA", "TUF_DARK"),
+    ("FLOOR_BASALT", "BASALT", "BASALT"),
+    ("TUF_VAULT", "VAULT", "TUF_DARK"),
 ]
 
 # Map-JSON aliases accepted for texture names (short forms used by the map).
 TEXTURE_ALIASES = {"MASONRY_2007": "MASONRY_2007_WALL"}
 
 PATTERNS = ["ROUGH", "BLOCKS", "PLASTER", "MASONRY", "RUBBLE", "SLABS",
-            "WATER", "METAL"]
+            "WATER", "METAL", "STRATA", "BASALT", "VAULT"]
 
-# Material colour anchors (sRGB). Ramps are generated from these.
+# Material colour ramps (sRGB anchors, dark to light). Each 16-step ramp is
+# interpolated through its anchors; tools/build_assets.py then places every
+# step in its own cell of the cartridge palette (see docs/renderer.md#colour).
+# Shadows lean cool and highlights warm, as under a torch in a tuff tunnel.
 MATERIALS = [
-    ("TUF", (214, 170, 92)),       # yellow Neapolitan tuff
-    ("TUF_DARK", (150, 110, 64)),  # shadowed / damp tuff
-    ("SHADOW", (96, 74, 52)),      # deep recesses
-    ("WHITE", (232, 230, 224)),    # wartime whitewash (near-neutral lime)
-    ("STONE", (158, 154, 148)),    # grey paving / rubble
-    ("BRICK", (178, 104, 70)),     # later masonry closure
-    ("WATER", (60, 132, 150)),     # cistern water
-    ("RUST", (176, 96, 48)),       # rusted iron
+    ("TUF", [(0, 0, 0), (34, 30, 36), (70, 56, 40), (118, 92, 58), (170, 132, 80),
+             (210, 170, 104), (234, 204, 140), (250, 236, 196)]),        # yellow Neapolitan tuff
+    ("TUF_DARK", [(0, 0, 0), (28, 26, 32), (56, 44, 34), (92, 72, 48), (132, 102, 66),
+                  (170, 134, 88), (204, 170, 120), (232, 210, 170)]),     # damp / shadowed tuff
+    ("SHADOW", [(0, 0, 0), (22, 20, 26), (42, 36, 34), (66, 54, 44), (94, 76, 58),
+                (124, 102, 78), (156, 132, 104), (190, 168, 140)]),      # deep recesses
+    ("WHITE", [(0, 0, 0), (36, 36, 40), (84, 82, 80), (136, 134, 128), (182, 178, 168),
+               (214, 210, 198), (236, 232, 220), (252, 250, 240)]),      # wartime lime whitewash
+    ("STONE", [(0, 0, 0), (30, 30, 34), (64, 62, 62), (102, 98, 94), (140, 136, 128),
+               (176, 170, 160), (206, 200, 188), (234, 228, 214)]),      # grey paving / rubble
+    ("BRICK", [(0, 0, 0), (34, 24, 26), (72, 40, 32), (114, 64, 46), (156, 92, 62),
+               (190, 120, 82), (220, 156, 116), (244, 200, 164)]),      # later masonry closure
+    ("WATER", [(0, 0, 0), (10, 24, 34), (20, 48, 62), (36, 80, 96), (56, 116, 132),
+               (90, 152, 166), (140, 190, 200), (200, 230, 236)]),      # cistern water
+    ("RUST", [(0, 0, 0), (30, 22, 22), (66, 38, 26), (110, 60, 34), (152, 86, 44),
+              (188, 116, 60), (216, 152, 92), (240, 196, 140)]),        # rusted iron
+    ("BASALT", [(0, 0, 0), (22, 22, 28), (44, 44, 50), (68, 68, 74), (96, 96, 100),
+                (126, 124, 126), (160, 158, 156), (198, 196, 190)]),    # Vesuvian lava stone
 ]
 
 ITEMS = ["NONE", "NOTEBOOK", "CAMERA", "ROPE", "BATTERY", "KEY_A", "KEY_B",
@@ -70,6 +88,31 @@ PROVENANCE = ["HIST", "PUBLIC", "RECON", "GAME", "FICTION"]
 SPRITES = ["LAMPMAN", "PLAYER", "CAR_A", "CAR_B", "MOTO", "MARK",
            "ITEM_NOTEBOOK", "ITEM_CAMERA", "ITEM_ROPE", "ITEM_BATTERY",
            "ITEM_KEY", "ITEM_TOOL", "ITEM_MAP"]
+
+# Named colours of the cartridge palette used by the C code (PAL_<name>):
+# UI text and panels, lamp glows, dust and the jacket tints of remote
+# players. They are placed in the palette with priority, so they are exact.
+UI_COLORS = [
+    ("INK", (0, 0, 0)),               # pure black (cube cell 0,0,0)
+    ("TEXT", (238, 232, 216)),        # warm paper white
+    ("ACCENT", (244, 200, 84)),       # gold: titles, selection
+    ("BORDER", (186, 128, 54)),       # amber: frames, help lines
+    ("DIM", (150, 142, 128)),         # secondary text
+    ("HIST", (112, 176, 236)),        # historical Archive entries
+    ("FICTION", (236, 120, 58)),      # fiction labels
+    ("DANGER", (120, 22, 18)),        # capture banner
+    ("GLOW_CORE", (255, 250, 226)),   # lamp glows: core, body, halo
+    ("GLOW_MID", (255, 214, 96)),
+    ("GLOW_HALO", (210, 150, 48)),
+    ("DUST", (150, 136, 112)),
+    ("MAP_WALL", (220, 196, 150)),    # automap
+    ("MAP_SEEN", (110, 96, 76)),
+    ("MAP_ME", (120, 240, 120)),
+    ("TINT_0", (236, 120, 40)),       # remote players' jackets
+    ("TINT_1", (100, 170, 240)),
+    ("TINT_2", (90, 200, 90)),
+    ("TINT_3", (220, 80, 200)),
+]
 
 
 def index(names, name, what):

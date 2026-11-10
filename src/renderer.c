@@ -5,13 +5,15 @@
  *   d        perpendicular distance to a wall hit (cm)
  *   scale    pixels per cm at distance d, Q8: (FOCAL << 8) / d
  *   R        column ray direction, Q12, with the forward component = 1.0
- *   v        vertical texture coordinate, Q16 texels (1 texel = 4 cm)
+ *   v        vertical texture coordinate, Q16 level-0 texels (1 texel = 2 cm)
  *   L        brightness 0..16 (16 = full texture brightness)
  *
  * Performance notes (docs/performance.md): the inner loops avoid multiplies
- * and divisions. Shading is one lookup in a pre-shaded table (g_shade); light comes from per-frame ambient/torch tables; tall wall spans
- * pre-shade their 32-texel texture column once; floors and ceilings shade
- * rows in pairs; the wall distance uses one hardware divide.
+ * and divisions. Shading is one lookup in a pre-shaded table (g_shade);
+ * light comes from ambient/torch tables; textures are mip-mapped (64, 32
+ * and 16 texels) by distance, which also removes the shimmer of far walls;
+ * floors and ceilings shade rows in pairs; the wall distance uses one
+ * hardware divide.
  */
 #include "renderer.h"
 #include "fixed.h"
@@ -25,11 +27,16 @@
 #define SH G2007_SCREEN_H
 #define VY0 G2007_VIEW_Y0
 #define VY1 (G2007_VIEW_Y0 + G2007_VIEW_H - 1)
-#define BLACK 16              /* system palette cube entry (0,0,0) */
+#define BLACK PAL_INK
 #define BANDS 8               /* distinct torch-beam strengths     */
+#define LEVELS 17             /* brightness levels 0..16           */
+#define MIP1_CM 480           /* beyond: 32x32 texture level (4 cm texels) */
+#define MIP2_CM 960           /* beyond: 16x16 texture level (8 cm texels) */
+
+typedef char check_sectors_fit_seen_mask[(MAP_SECTOR_COUNT <= 32) ? 1 : -1];
 
 uint16_t g_zbuf[W];
-uint16_t g_pal565[256];
+uint32_t g_render_seen;
 
 /* The strip is also addressable as 32-bit words (a union, so the access is
  * well defined) for the half-resolution pass, which duplicates columns four
@@ -53,15 +60,11 @@ static const uint8_t k_bayer[4] = {0, 8, 12, 4};
  * 5..7 = the boosted (battery) versions of 2..4. */
 static const uint8_t k_band[BANDS] = {0, 1, 4, 9, 13, 7, 12, 16};
 
-/* g_shade[material][L / 2][phase][lum]: the final palette index of a texel
- * of luminance lum, at brightness L, for each dither phase:
- * ramp[(lum * L + bayer[phase]) >> 4]. Built once at init (4.6 KB), it turns
- * shading into a single table lookup per pixel. Brightness is stored in 9
- * steps (the 6x6x6 colour cube is coarser than that; the ordered dither
- * supplies the in-between tones). */
-#define SHADE_STEPS 9
-#define SHADE_OF(l) (((l) + 1) >> 1)
-static uint8_t g_shade[MAT_COUNT][SHADE_STEPS][4][16];
+/* g_shade[material][L][phase][lum]: the final palette index of a texel of
+ * luminance lum at brightness L for each dither phase:
+ * ramp[(lum * L + bayer[phase]) >> 4]. Built once at init (9.8 KB), it
+ * turns shading into a single table lookup per pixel. */
+static uint8_t g_shade[MAT_COUNT][LEVELS][4][16];
 /* Light tables indexed by distance bin (64 cm): ambient light * fog and
  * torch strength * fall-off (saturated to 8 bits).
  * L = min(16, (amb + torch) >> 4). */
@@ -72,6 +75,7 @@ typedef struct {
     int32_t tz;
     int16_t x0, x1, y0, y1;
     int32_t ustep, vstep;
+    uint16_t pixels;      /* offset of the frame in g_sprite_pixels */
     uint8_t sprite, kind;
     int16_t cx, cy, radius;
     uint8_t shade[16];
@@ -80,36 +84,45 @@ typedef struct {
 static VisSprite g_vis[MAX_VISIBLE_SPRITES];
 static int g_vis_count;
 
-enum { OP_RECT = 0, OP_TEXT = 1 };
+enum { OP_RECT = 0, OP_TEXT = 1, OP_DIM = 2, OP_LINE = 3 };
 typedef struct {
     uint8_t kind, fg, bg, len;
-    int16_t x, y, w, h;
+    int16_t x, y, w, h;   /* OP_LINE: from (x, y) to (w, h) */
     uint16_t text;        /* offset into g_ui_pool */
 } UiOp;
 
 static UiOp g_ui[UI_MAX_OPS];
 static int g_ui_count, g_ui_pool_used;
 static char g_ui_pool[UI_TEXT_POOL];
-static int16_t g_ui_fill = -1;
+static uint8_t g_ui_page, g_ui_fill;
 
 /* What was last sent to the display, to skip identical work. */
 static uint32_t g_last_frame_hash, g_last_band_hash;
-static uint8_t g_last_xstep, g_last_was_fill, g_have_frame;
+static uint8_t g_last_xstep, g_last_was_page, g_have_frame;
+/* Animated water was on screen in the last frame: only then does the
+ * animation phase change the picture (and cost a redraw). */
+static uint8_t g_water_drawn;
 static Camera g_prev_cam;
 
 void render_ui_reset(void) {
     g_ui_count = 0;
     g_ui_pool_used = 0;
-    g_ui_fill = -1;
+    g_ui_page = PAGE_NONE;
+    g_ui_fill = BLACK;
 }
 
-void render_ui_fill(uint8_t color) { g_ui_fill = color; }
+void render_ui_fill(uint8_t color) {
+    g_ui_page = PAGE_FILL;
+    g_ui_fill = color;
+}
 
-void render_ui_rect(int x, int y, int w, int h, uint8_t color) {
-    if (g_ui_count >= UI_MAX_OPS || w <= 0 || h <= 0) return;
+void render_ui_page(uint8_t style) { g_ui_page = style; }
+
+static UiOp *new_op(uint8_t kind, int x, int y, int w, int h, uint8_t fg) {
+    if (g_ui_count >= UI_MAX_OPS) return 0;
     UiOp *op = &g_ui[g_ui_count++];
-    op->kind = OP_RECT;
-    op->fg = color;
+    op->kind = kind;
+    op->fg = fg;
     op->bg = 0;
     op->len = 0;
     op->text = 0;
@@ -117,23 +130,39 @@ void render_ui_rect(int x, int y, int w, int h, uint8_t color) {
     op->y = (int16_t)y;
     op->w = (int16_t)w;
     op->h = (int16_t)h;
+    return op;
+}
+
+void render_ui_rect(int x, int y, int w, int h, uint8_t color) {
+    if (w > 0 && h > 0) new_op(OP_RECT, x, y, w, h, color);
+}
+
+void render_ui_dim(int x, int y, int w, int h, uint8_t level) {
+    if (w > 0 && h > 0) new_op(OP_DIM, x, y, w, h, level > 16 ? 16 : level);
+}
+
+void render_ui_line(int x0, int y0, int x1, int y1, uint8_t color) {
+    new_op(OP_LINE, x0, y0, x1, y1, color);
 }
 
 void render_ui_text(int x, int y, const char *s, int len, uint8_t fg, uint8_t bg) {
     int n = 0;
     while (n < len && s[n] && s[n] != '\n') ++n;
-    if (!n || g_ui_count >= UI_MAX_OPS || g_ui_pool_used + n > UI_TEXT_POOL) return;
-    UiOp *op = &g_ui[g_ui_count++];
-    op->kind = OP_TEXT;
-    op->fg = fg;
+    if (!n || g_ui_pool_used + n > UI_TEXT_POOL) return;
+    UiOp *op = new_op(OP_TEXT, x, y, 0, 0, fg);
+    if (!op) return;
     op->bg = bg;
-    op->x = (int16_t)x;
-    op->y = (int16_t)y;
-    op->w = 0;
-    op->h = 0;
     op->len = (uint8_t)(n > 255 ? 255 : n);
     op->text = (uint16_t)g_ui_pool_used;
     for (int i = 0; i < op->len; ++i) g_ui_pool[g_ui_pool_used++] = s[i];
+}
+
+/* 1 when column cx, row r of a text op's glyphs is set. */
+static int glyph_bit(const UiOp *op, int cx, int r) {
+    if (cx < 0 || r < 0 || r > 7 || cx >= 8 * op->len) return 0;
+    unsigned ch = (unsigned char)g_ui_pool[op->text + (cx >> 3)];
+    if (ch < 32 || ch > 126) ch = '?';
+    return (g_ui_font[ch - 32][r] >> (7 - (cx & 7))) & 1;
 }
 
 /* Compose the overlay ops that intersect rows [ymin, ymax] of one strip. */
@@ -141,26 +170,49 @@ static void draw_ui_strip(int strip_x, int ymin, int ymax) {
     int sx1 = strip_x + G2007_STRIP_W - 1;
     for (int i = 0; i < g_ui_count; ++i) {
         const UiOp *op = &g_ui[i];
-        if (op->kind == OP_RECT) {
+        if (op->kind == OP_RECT || op->kind == OP_DIM) {
             int xa = fx_max(op->x, strip_x), xb = fx_min(op->x + op->w - 1, sx1);
             int ya = fx_max(op->y, ymin), yb = fx_min(op->y + op->h - 1, ymax);
-            for (int y = ya; y <= yb; ++y)
-                for (int x = xa; x <= xb; ++x) g_strip[y][x - strip_x] = op->fg;
+            if (xa > xb) continue;
+            for (int y = ya; y <= yb; ++y) {
+                uint8_t *p = &g_strip[y][xa - strip_x];
+                if (op->kind == OP_RECT) {
+                    for (int x = xa; x <= xb; ++x) *p++ = op->fg;
+                } else {
+                    for (int x = xa; x <= xb; ++x, ++p) *p = g_dim[*p][op->fg];
+                }
+            }
             continue;
         }
-        int x0 = op->x, x1 = op->x + 8 * op->len - 1;
-        if (x1 < strip_x || x0 > sx1 || op->y > ymax || op->y + 7 < ymin) continue;
+        if (op->kind == OP_LINE) {
+            /* Bresenham over the whole segment, plotting what falls in
+             * this strip (lines are used only on static pages). */
+            int x = op->x, y = op->y, x1 = op->w, y1 = op->h;
+            if (fx_max(x, x1) < strip_x || fx_min(x, x1) > sx1) continue;
+            int dx = fx_abs(x1 - x), dy = -fx_abs(y1 - y);
+            int stx = x < x1 ? 1 : -1, sty = y < y1 ? 1 : -1, err = dx + dy;
+            for (;;) {
+                if (x >= strip_x && x <= sx1 && y >= ymin && y <= ymax) g_strip[y][x - strip_x] = op->fg;
+                if (x == x1 && y == y1) break;
+                int e2 = 2 * err;
+                if (e2 >= dy) { err += dy; x += stx; }
+                if (e2 <= dx) { err += dx; y += sty; }
+            }
+            continue;
+        }
+        int shadow = op->bg == UI_SHADOW;
+        int x0 = op->x, x1 = op->x + 8 * op->len - 1 + shadow;
+        if (x1 < strip_x || x0 > sx1 || op->y > ymax || op->y + 7 + shadow < ymin) continue;
         int xa = fx_max(x0, strip_x), xb = fx_min(x1, sx1);
         for (int x = xa; x <= xb; ++x) {
             int cx = x - x0;
-            unsigned ch = (unsigned char)g_ui_pool[op->text + (cx >> 3)];
-            if (ch < 32 || ch > 126) ch = '?';
-            uint8_t bit = (uint8_t)(0x80u >> (cx & 7));
-            for (int r = 0; r < 8; ++r) {
+            for (int r = 0; r < 8 + shadow; ++r) {
                 int y = op->y + r;
                 if (y < ymin || y > ymax) continue;
-                if (g_ui_font[ch - 32][r] & bit) g_strip[y][x - strip_x] = op->fg;
-                else if (op->bg != UI_TRANSPARENT) g_strip[y][x - strip_x] = op->bg;
+                uint8_t *p = &g_strip[y][x - strip_x];
+                if (glyph_bit(op, cx, r)) *p = op->fg;
+                else if (shadow) { if (glyph_bit(op, cx - 1, r - 1)) *p = BLACK; }
+                else if (op->bg != UI_TRANSPARENT) *p = op->bg;
             }
         }
     }
@@ -178,8 +230,13 @@ static uint32_t hash_ops(int ymin, int ymax) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < g_ui_count; ++i) {
         const UiOp *op = &g_ui[i];
-        int y1 = op->kind == OP_RECT ? op->y + op->h - 1 : op->y + 7;
-        if (y1 < ymin || op->y > ymax) continue;
+        int y0 = op->y, y1;
+        switch (op->kind) {
+        case OP_TEXT: y1 = op->y + 8; break;
+        case OP_LINE: y0 = fx_min(op->y, op->h); y1 = fx_max(op->y, op->h); break;
+        default: y1 = op->y + op->h - 1; break;
+        }
+        if (y1 < ymin || y0 > ymax) continue;
         h = hash_bytes(h, &op->kind, 4);
         h = hash_bytes(h, &op->x, 8);
         if (op->kind == OP_TEXT) h = hash_bytes(h, g_ui_pool + op->text, op->len);
@@ -189,52 +246,34 @@ static uint32_t hash_ops(int ymin, int ymax) {
 
 static void init_desc(prg32_indexed_sprite_t *d, int y0, int rows) {
     d->pixels = &g_strip[y0][0];
-    d->palette = g_pal565;
+    d->palette = g_palette565;
     d->width = G2007_STRIP_W;
     d->height = (uint16_t)rows;
     d->frame_count = 1;
-    d->palette_count = 256;
+    d->palette_count = 232;          /* entries 232..255 are never drawn */
     d->bits_per_pixel = PRG32_SPRITE_BPP_8;
     d->transparent_index = -1;
 }
 
 void render_init(void) {
-    /* System palette as the ILI9341 driver understands it: it quantises an
-     * RGB565 colour with component * 5 / max, so each cube level uses the
-     * smallest component value that maps back to it. Hardware then shows
-     * exactly the intended cube colour; QEMU (RGB565) shows the same. */
-    static const uint8_t lv5[6] = {0, 7, 13, 19, 25, 31};
-    static const uint8_t lv6[6] = {0, 13, 26, 38, 51, 63};
-    static const uint16_t named[8] = {0x0000, 0xffff, 0xf800, 0x07e0,
-                                      0x001f, 0xffe0, 0x07ff, 0xf81f};
-    for (int i = 0; i < 256; ++i) {
-        uint16_t c = 0;
-        if (i < 8) {
-            c = named[i];
-        } else if (i >= 16 && i < 232) {
-            int v = i - 16;
-            c = (uint16_t)((lv5[v / 36] << 11) | (lv6[(v / 6) % 6] << 5) | lv5[v % 6]);
-        }
-        g_pal565[i] = c;
-    }
-    /* Install the same colours in the host's indexed palette. Hosts differ
-     * in their *default* palette (the firmware uses a 6x6x6 cube, PRG32-QT an
-     * RGB332 ramp), so the cartridge never relies on it: after this, strips
-     * blitted with g_pal565 resolve to exactly these entries on the
-     * ESP32-C6, QEMU, PRG32-QT and PRG32-iOS alike. Entries 8..15 and
-     * 232..255 are left untouched (unused). */
+    /* Install the cartridge palette in the host. Each entry 16..231 holds a
+     * colour inside its own firmware cube cell, and the strip descriptors
+     * use the same colours, so a strip pixel shows exactly the intended
+     * colour on the ESP32-C6, QEMU, PRG32-QT and PRG32-iOS alike (see
+     * tools/build_assets.py). Entries 8..15 and 232..255 stay unused. */
     for (int i = 0; i < 232; ++i) {
-        if (i < 8 || i >= 16) prg32_palette_set((uint8_t)i, g_pal565[i]);
+        if (i < 8 || i >= 16) prg32_palette_set((uint8_t)i, g_palette565[i]);
     }
+    prg32_gfx_clear_indexed(BLACK);
     init_desc(&g_desc_view, VY0, G2007_VIEW_H);
     init_desc(&g_desc_top, 0, VY0);
     init_desc(&g_desc_bottom, VY1 + 1, SH - VY1 - 1);
     init_desc(&g_desc_full, 0, SH);
-    for (int step = 0; step < SHADE_STEPS; ++step) {
+    for (int l = 0; l < LEVELS; ++l) {
         for (int m = 0; m < MAT_COUNT; ++m)
             for (int ph = 0; ph < 4; ++ph)
                 for (int lum = 0; lum < 16; ++lum)
-                    g_shade[m][step][ph][lum] = g_ramps[m][(lum * step * 2 + k_bayer[ph]) >> 4];
+                    g_shade[m][l][ph][lum] = g_ramps[m][(lum * l + k_bayer[ph]) >> 4];
     }
     for (int l = 0; l <= 16; ++l)
         for (int i = 0; i < 64; ++i) g_amb[l][i] = (uint8_t)fx_min(255, l * g_fog[i]);
@@ -263,8 +302,9 @@ static int beam_band(int x) {
     return 1;
 }
 
-static inline uint8_t texel(const uint8_t *pattern, int u, int v) {
-    uint8_t b = pattern[(v << 4) | (u >> 1)];
+/* Texel of a packed 4-bit pattern whose rows are 1 << row_shift bytes. */
+static inline uint8_t texel(const uint8_t *pattern, int row_shift, int u, int v) {
+    uint8_t b = pattern[(v << row_shift) | (u >> 1)];
     return (u & 1) ? (uint8_t)(b & 15u) : (uint8_t)(b >> 4);
 }
 
@@ -277,65 +317,75 @@ static void fill_black(int col, int y0, int y1) {
  * brightness are constant along the span, so each pixel is one texel fetch
  * and one lookup in the pre-shaded table of its row's dither phase. When the
  * wall is magnified (a texel covers two rows or more) rows are drawn in
- * pairs sharing one texel fetch.
+ * pairs sharing one texel fetch. u is the level-0 texel column (0..63).
  */
 static void draw_wall(int col, int x, int y0, int y1, int32_t d, int tex, int u, int light) {
     if (y0 > y1) return;
-    const uint8_t *tcol = g_patterns[g_tex_pattern[tex]] + (u >> 1);
+    int p = g_tex_pattern[tex];
+    const uint8_t *pat;
+    int sh, mask, level;
+    if (d < MIP1_CM) { pat = g_pat64[p]; sh = 11; mask = 63 << 5; level = 0; }
+    else if (d < MIP2_CM) { pat = g_pat32[p]; sh = 13; mask = 31 << 4; level = 1; }
+    else { pat = g_pat16[p]; sh = 15; mask = 15 << 3; level = 2; }
+    u >>= level;
+    const uint8_t *tcol = pat + (u >> 1);
     int shift = (u & 1) ? 0 : 4;
     /* Dither phase = ((y & 1) << 1) | (x & 1): two phases per column. */
-    const uint8_t *shade_even = g_shade[g_tex_material[tex]][SHADE_OF(light)][x & 1];
+    const uint8_t *shade_even = g_shade[g_tex_material[tex]][light][x & 1];
     const uint8_t *shade_odd = shade_even + 32;
-    int32_t vstep = (d << 14) / G2007_FOCAL;
-    int32_t v = -g_cam.z * 16384 + (y0 - H) * vstep;
-    uint8_t *p = &g_strip[y0][col];
+    int32_t vstep = (d << 15) / G2007_FOCAL;
+    int32_t v = -g_cam.z * 32768 + (y0 - H) * vstep;
+    uint8_t *px = &g_strip[y0][col];
     int y = y0;
     if (y & 1) {                                   /* align to an even row */
-        *p = shade_odd[(tcol[(v >> 12) & 496] >> shift) & 15];
-        p += G2007_STRIP_W;
+        *px = shade_odd[(tcol[(v >> sh) & mask] >> shift) & 15];
+        px += G2007_STRIP_W;
         v += vstep;
         ++y;
     }
-    if (vstep <= 0x8000) {
+    if ((vstep >> level) <= 0x8000) {
         /* Magnified: one texel fetch per pair of rows. */
         int32_t vstep2 = vstep * 2;
         for (; y < y1; y += 2) {
-            int lum = (tcol[(v >> 12) & 496] >> shift) & 15;
-            p[0] = shade_even[lum];
-            p[G2007_STRIP_W] = shade_odd[lum];
+            int lum = (tcol[(v >> sh) & mask] >> shift) & 15;
+            px[0] = shade_even[lum];
+            px[G2007_STRIP_W] = shade_odd[lum];
             v += vstep2;
-            p += 2 * G2007_STRIP_W;
+            px += 2 * G2007_STRIP_W;
         }
     } else {
         for (; y < y1; y += 2) {
-            p[0] = shade_even[(tcol[(v >> 12) & 496] >> shift) & 15];
+            px[0] = shade_even[(tcol[(v >> sh) & mask] >> shift) & 15];
             v += vstep;
-            p[G2007_STRIP_W] = shade_odd[(tcol[(v >> 12) & 496] >> shift) & 15];
+            px[G2007_STRIP_W] = shade_odd[(tcol[(v >> sh) & mask] >> shift) & 15];
             v += vstep;
-            p += 2 * G2007_STRIP_W;
+            px += 2 * G2007_STRIP_W;
         }
     }
-    if (y == y1) *p = shade_even[(tcol[(v >> 12) & 496] >> shift) & 15];
+    if (y == y1) *px = shade_even[(tcol[(v >> sh) & mask] >> shift) & 15];
 }
 
 /* Floor or ceiling rows. The distance of a flat pixel depends only on its
  * row and the height difference: d = hdiff * FOCAL / |y - H| (table). Rows
  * are shaded in pairs (G2007_FLAT_Y_STEP): distance, light and texel are
- * computed once and written with each row's own dither phase. Beyond
- * G2007_FLAT_TEX_FAR a texel is smaller than a pixel, so far rows use the
- * pattern's mean luminance instead of sampling it. */
+ * computed once and written with each row's own dither phase. The texture
+ * level follows the distance; beyond G2007_FLAT_TEX_FAR the pattern's mean
+ * luminance is used. Water ripples scroll with the camera's anim phase. */
 static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
                       int base, int band, int32_t rx, int32_t ry) {
     if (y0 > y1) return;
     if (hdiff <= 0) { fill_black(col, y0, y1); return; }
     const uint8_t (*shade)[4][16] = g_shade[g_tex_material[tex]];
     const uint8_t *amb = g_amb[base], *torch = g_torch[band];
+    int p = g_tex_pattern[tex];
+    int mean = g_pat_mean[p];
 #if G2007_TEXTURED_FLATS
-    const uint8_t *pattern = g_patterns[g_tex_pattern[tex]];
+    int32_t scroll = tex == TEX_WATER_DARK ? g_cam.anim : 0;
+    if (scroll) g_water_drawn = 1;
 #else
     (void)rx; (void)ry;
 #endif
-    uint8_t *p = &g_strip[y0][col];
+    uint8_t *px = &g_strip[y0][col];
     int y = y0;
     while (y <= y1) {
         int rows = (G2007_FLAT_Y_STEP > 1 && y < y1) ? 2 : 1;
@@ -343,31 +393,33 @@ static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
         if (k < 0) k = -k;
         int32_t dist = k ? (hdiff * g_recip_row[k]) >> 8 : G2007_FAR_CM;
         if (dist >= G2007_FAR_CM) {
-            p[0] = BLACK;
-            if (rows == 2) p[G2007_STRIP_W] = BLACK;
+            px[0] = BLACK;
+            if (rows == 2) px[G2007_STRIP_W] = BLACK;
         } else {
             int i = dist >> GEN_FOG_STEP_SHIFT;
             int light = (amb[i] + torch[i]) >> 4;
             if (light > 16) light = 16;
-            int lum = 9;
+            int lum = mean;
 #if G2007_TEXTURED_FLATS
-            if (dist < G2007_FLAT_TEX_FAR) {
+            if (dist < G2007_FLAT_TEX_FAR && light) {
                 int32_t wx = g_cam.x + ((rx * dist) >> FX_SHIFT);
-                int32_t wy = g_cam.y + ((ry * dist) >> FX_SHIFT);
-                lum = texel(pattern, (wx >> 2) & 31, (wy >> 2) & 31);
+                int32_t wy = g_cam.y + ((ry * dist) >> FX_SHIFT) + scroll;
+                if (dist < MIP1_CM) lum = texel(g_pat64[p], 5, (wx >> 1) & 63, (wy >> 1) & 63);
+                else if (dist < MIP2_CM) lum = texel(g_pat32[p], 4, (wx >> 2) & 31, (wy >> 2) & 31);
+                else lum = texel(g_pat16[p], 3, (wx >> 3) & 15, (wy >> 3) & 15);
             }
 #endif
-            const uint8_t *sh = shade[SHADE_OF(light)][x & 1];   /* even-row phase */
+            const uint8_t *sh = shade[light][x & 1];   /* even-row phase */
             if (y & 1) {
-                p[0] = sh[32 + lum];
-                if (rows == 2) p[G2007_STRIP_W] = sh[lum];
+                px[0] = sh[32 + lum];
+                if (rows == 2) px[G2007_STRIP_W] = sh[lum];
             } else {
-                p[0] = sh[lum];
-                if (rows == 2) p[G2007_STRIP_W] = sh[32 + lum];
+                px[0] = sh[lum];
+                if (rows == 2) px[G2007_STRIP_W] = sh[32 + lum];
             }
         }
         y += rows;
-        p += rows * G2007_STRIP_W;
+        px += rows * G2007_STRIP_W;
     }
 }
 
@@ -424,6 +476,7 @@ static void render_column(int x, int col) {
     g_zbuf[x] = G2007_FAR_CM;
     for (int depth = 0; depth < G2007_MAX_PORTALS && s >= 0; ++depth) {
         const MapSector *sec = &g_map_sectors[s];
+        g_render_seen |= 1u << s;
         int w = exit_wall_cached(depth, s, skip, rx, ry);
         if (w < 0) break;
         const MapWall *wall = &g_map_walls[w];
@@ -435,7 +488,7 @@ static void render_column(int x, int col) {
         int32_t d = denom > 0 ? ray_distance(num, denom) : G2007_FAR_CM;
         int32_t hx = g_cam.x + ((rx * d) >> FX_SHIFT), hy = g_cam.y + ((ry * d) >> FX_SHIFT);
         int32_t ucm = fx_abs(fx_abs(ex) >= fx_abs(ey) ? hx - a->x : hy - a->y);
-        int u = (int)(((ucm * wall->ulen_q8) >> 10) & 31);       /* >>8 then 4 cm/texel */
+        int u = (int)(((ucm * wall->ulen_q8) >> 9) & 63);        /* >>8 then 2 cm/texel */
         int32_t scale = (G2007_FOCAL << 8) / d;
         int base = sec->light;
         int light = light_at(base, band, d);
@@ -482,16 +535,6 @@ int render_project(const Camera *cam, int32_t x, int32_t y, int32_t *depth,
     return 1;
 }
 
-/* Darken a system-cube colour component-wise (16 = unchanged). */
-static uint8_t shade_index(uint8_t idx, int light) {
-    if (idx < 16) return idx;
-    int v = idx - 16, r = v / 36, g = (v / 6) % 6, b = v % 6;
-    r = (r * light + 8) >> 4;
-    g = (g * light + 8) >> 4;
-    b = (b * light + 8) >> 4;
-    return (uint8_t)(16 + r * 36 + g * 6 + b);
-}
-
 static void prepare_sprites(const SpriteRef *refs, int count) {
     g_vis_count = 0;
     for (int i = 0; i < count && g_vis_count < MAX_VISIBLE_SPRITES; ++i) {
@@ -516,12 +559,16 @@ static void prepare_sprites(const SpriteRef *refs, int count) {
             if (v->y1 <= v->y0) continue;
             v->ustep = ((int32_t)info->w << 16) / wpx;
             v->vstep = ((int32_t)info->h << 16) / (v->y1 - v->y0 + 1);
+            v->pixels = (uint16_t)(info->offset +
+                                   (r->frame % info->frames) * ((info->w * info->h) >> 1));
             if (v->x1 < 0 || v->x0 >= W) continue;     /* cull before shading */
             int light = light_at(g_map_sectors[r->sector].light, beam_band(fx_clamp(sx, 0, W - 1)), tz);
+            if (r->flags & SPRF_HIGHLIGHT) light = fx_min(16, light + 5);
+            if (light < 2) light = 2;                  /* silhouettes stay readable */
             for (int c = 0; c < 16; ++c) {
                 uint8_t src = g_sprite_pal[r->sprite][c];
                 if (c == 1 && r->tint) src = r->tint;
-                v->shade[c] = shade_index(src, light);
+                v->shade[c] = g_dim[src][light];
             }
         } else {
             int32_t rad = ((int32_t)r->size * 2 * G2007_FOCAL) / tz;
@@ -561,7 +608,7 @@ static void draw_sprites_strip(int strip_x) {
             if (v->kind == SK_SPRITE) {
                 const SpriteInfo *info = &g_sprite_info[v->sprite];
                 int u = (int)(((x - v->x0) * v->ustep) >> 16);
-                const uint8_t *px = g_sprite_pixels + info->offset;
+                const uint8_t *px = g_sprite_pixels + v->pixels;
                 /* Step the texture row incrementally and fetch a texel only
                  * when the row changes (sprites are usually magnified). */
                 int32_t acc = (ya - v->y0) * v->vstep;
@@ -585,17 +632,64 @@ static void draw_sprites_strip(int strip_x) {
                     int dy = y - v->cy;
                     int32_t r2 = dx * dx + dy * dy, rr = (int32_t)v->radius * v->radius;
                     if (r2 > rr) continue;
+                    uint8_t *p = &g_strip[y][col];
                     if (v->kind == SK_DUST) {
-                        if (((x ^ y) & 1) == 0) g_strip[y][col] = 145;
+                        if (((x ^ y) & 1) == 0) *p = PAL_DUST;
                     } else if (r2 * 9 < rr) {
-                        g_strip[y][col] = 1;                    /* white core   */
+                        *p = PAL_GLOW_CORE;
                     } else if (r2 * 3 < rr) {
-                        g_strip[y][col] = 228;                  /* warm yellow  */
+                        *p = PAL_GLOW_MID;
                     } else if (((x ^ y) & 1) == 0) {
-                        g_strip[y][col] = 221;                  /* dithered halo */
+                        *p = PAL_GLOW_HALO;                     /* dithered halo */
                     }
                 }
             }
+        }
+    }
+}
+
+/* Background of the HUD bands: dark banded tuff, framed by a thin amber
+ * line along the view. Drawn only when the bands are re-sent. */
+static void draw_band_bg(int strip_x, int y0, int y1) {
+    const uint8_t (*shade)[4][16] = g_shade[MAT_SHADOW];
+    const uint8_t *pat = g_pat64[PAT_STRATA];
+    for (int y = y0; y <= y1; ++y) {
+        uint8_t *p = &g_strip[y][0];
+        if (y == VY0 - 1 || y == VY1 + 1) {
+            for (int c = 0; c < G2007_STRIP_W; ++c) p[c] = g_dim[PAL_BORDER][9];
+            continue;
+        }
+        const uint8_t *sh = shade[4][(y & 1) << 1];
+        for (int c = 0; c < G2007_STRIP_W; ++c) {
+            int x = strip_x + c;
+            p[c] = sh[(x & 1) * 16 + texel(pat, 5, x & 63, y & 63)];
+        }
+    }
+}
+
+/* Full-screen page backgrounds. */
+static void draw_page_bg(int strip_x) {
+    for (int y = 0; y < SH; ++y) {
+        uint8_t *p = &g_strip[y][0];
+        if (g_ui_page == PAGE_NAPLES) {
+            const uint8_t *row = g_bg_naples + (y >> 1) * (GEN_BG_W / 2);
+            for (int c = 0; c < G2007_STRIP_W; ++c) {
+                int x = (strip_x + c) >> 1;
+                uint8_t b = row[x >> 1];
+                p[c] = g_bg_pal[(x & 1) ? (b & 15u) : (b >> 4)];
+            }
+        } else if (g_ui_page == PAGE_TUFF) {
+            /* Banded tuff lit from the centre: a vignette. */
+            const uint8_t *pat = g_pat64[PAT_STRATA];
+            int dy = (y - SH / 2) * 8 / 5;
+            for (int c = 0; c < G2007_STRIP_W; ++c) {
+                int x = strip_x + c, dx = x - W / 2;
+                int l = 7 - (dx * dx + dy * dy) / 7000;
+                if (l < 1) l = 1;
+                p[c] = g_shade[MAT_TUF_DARK][l][((y & 1) << 1) | (x & 1)][texel(pat, 5, x & 63, y & 63)];
+            }
+        } else {
+            for (int c = 0; c < G2007_STRIP_W; ++c) p[c] = g_ui_fill;
         }
     }
 }
@@ -613,7 +707,7 @@ static void draw_sprites_strip(int strip_x) {
 void render_frame(const Camera *cam, const SpriteRef *refs, int count) {
     g_cam = *cam;
     if (g_cam.sector < 0) g_cam.sector = 0;
-    int fill = g_ui_fill >= 0;
+    int page = g_ui_page != PAGE_NONE;
     int moved = !g_have_frame || cam->x != g_prev_cam.x || cam->y != g_prev_cam.y ||
                 cam->z != g_prev_cam.z || cam->angle != g_prev_cam.angle;
     int xstep = RENDER_X_STEP;
@@ -622,34 +716,37 @@ void render_frame(const Camera *cam, const SpriteRef *refs, int count) {
 #endif
     /* Everything that determines the picture. */
     uint32_t h = hash_ops(0, SH - 1);
-    h = hash_bytes(h, &g_ui_fill, sizeof(g_ui_fill));
-    if (!fill) {
+    h = hash_bytes(h, &g_ui_page, 1);
+    h = hash_bytes(h, &g_ui_fill, 1);
+    if (!page) {
         h = hash_bytes(h, &cam->x, sizeof(cam->x));
         h = hash_bytes(h, &cam->y, sizeof(cam->y));
         h = hash_bytes(h, &cam->z, sizeof(cam->z));
         h = hash_bytes(h, &cam->angle, sizeof(cam->angle));
-        h = hash_bytes(h, &cam->beam, sizeof(cam->beam));
+        h = hash_bytes(h, &cam->beam, 1);
+        if (g_water_drawn) h = hash_bytes(h, &cam->anim, 1);
         h = hash_bytes(h, &g_world.flags, sizeof(g_world.flags));
         for (int i = 0; i < count; ++i) {
             h = hash_bytes(h, &refs[i].x, 8);
             h = hash_bytes(h, &refs[i].z, 2);
-            h = hash_bytes(h, &refs[i].sprite, 5);
+            h = hash_bytes(h, &refs[i].sprite, 7);
         }
     }
     g_prev_cam = *cam;
 #if !G2007_TEST_NO_SKIP
-    if (g_have_frame && h == g_last_frame_hash && g_last_xstep <= xstep && g_last_was_fill == fill)
+    if (g_have_frame && h == g_last_frame_hash && g_last_xstep <= xstep && g_last_was_page == page)
         return;                                   /* nothing changed: send nothing */
 #endif
     uint32_t band_hash = hash_ops(0, VY0 - 1) * 31u + hash_ops(VY1 + 1, SH - 1);
-    int bands = !g_have_frame || g_last_was_fill || band_hash != g_last_band_hash;
+    int bands = !g_have_frame || g_last_was_page || band_hash != g_last_band_hash;
     g_last_frame_hash = h;
     g_last_band_hash = band_hash;
     g_last_xstep = (uint8_t)xstep;
-    g_last_was_fill = (uint8_t)fill;
+    g_last_was_page = (uint8_t)page;
     g_have_frame = 1;
+    g_water_drawn = 0;
 
-    if (!fill) {
+    if (!page) {
         g_dx = fx_cos(cam->angle);
         g_dy = fx_sin(cam->angle);
         g_rgx = g_dy;
@@ -659,10 +756,9 @@ void render_frame(const Camera *cam, const SpriteRef *refs, int count) {
         prepare_sprites(refs, count);
     }
     for (int sx = 0; sx < W; sx += G2007_STRIP_W) {
-        if (fill) {
+        if (page) {
             /* Full-screen page: no 3D scene behind it. */
-            for (int y = 0; y < SH; ++y)
-                for (int c = 0; c < G2007_STRIP_W; ++c) g_strip[y][c] = (uint8_t)g_ui_fill;
+            draw_page_bg(sx);
             draw_ui_strip(sx, 0, SH - 1);
             prg32_sprite_draw_indexed(sx, 0, &g_desc_full, 0);
             continue;
@@ -684,10 +780,8 @@ void render_frame(const Camera *cam, const SpriteRef *refs, int count) {
         draw_ui_strip(sx, VY0, VY1);
         prg32_sprite_draw_indexed(sx, VY0, &g_desc_view, 0);
         if (bands) {
-            for (int y = 0; y < VY0; ++y)
-                for (int c = 0; c < G2007_STRIP_W; ++c) g_strip[y][c] = BLACK;
-            for (int y = VY1 + 1; y < SH; ++y)
-                for (int c = 0; c < G2007_STRIP_W; ++c) g_strip[y][c] = BLACK;
+            draw_band_bg(sx, 0, VY0 - 1);
+            draw_band_bg(sx, VY1 + 1, SH - 1);
             draw_ui_strip(sx, 0, VY0 - 1);
             draw_ui_strip(sx, VY1 + 1, SH - 1);
             prg32_sprite_draw_indexed(sx, 0, &g_desc_top, 0);

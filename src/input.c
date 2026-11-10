@@ -12,12 +12,23 @@ void input_reset(InputState *in) {
     for (unsigned i = 0; i < sizeof(*in); ++i) raw[i] = 0;
 }
 
-void input_feed(InputState *in, uint8_t raw, uint32_t now_ms) {
-    uint8_t prev = in->held;
+static int8_t clamp_axis(int32_t v) { return (int8_t)(v < -127 ? -127 : (v > 127 ? 127 : v)); }
+
+void input_feed_axes(InputState *in, int32_t ax, int32_t ay) {
+    in->ax = clamp_axis(ax);
+    in->ay = clamp_axis(ay);
+}
+
+void input_feed(InputState *in, uint16_t raw, uint32_t now_ms) {
+    uint16_t prev = in->held;
     in->held = raw;
-    in->pressed = (uint8_t)(raw & ~prev & (IN_UP | IN_DOWN | IN_LEFT | IN_RIGHT | IN_START));
+    in->pressed = (uint16_t)(raw & ~prev & (uint16_t)~(IN_A | IN_B));
+    /* Default axes from the D-pad; input_update() replaces them with the
+     * host's axes (an analog stick, where present). */
+    in->ax = (int8_t)((raw & IN_RIGHT) ? 127 : ((raw & IN_LEFT) ? -127 : 0));
+    in->ay = (int8_t)((raw & IN_DOWN) ? 127 : ((raw & IN_UP) ? -127 : 0));
     in->act_a = in->act_b = in->act_ab = 0;
-    uint8_t ab = raw & (IN_A | IN_B);
+    uint8_t ab = (uint8_t)(raw & (IN_A | IN_B));
     if (in->chorded) {                       /* swallow until both released */
         if (!ab) in->chorded = 0;
         in->a_hold = 0;
@@ -51,7 +62,7 @@ void input_feed(InputState *in, uint8_t raw, uint32_t now_ms) {
 #ifndef G2007_HOST_NO_PLATFORM
 void input_update(InputState *in) {
     uint32_t b = prg32_input_read();
-    uint8_t raw = 0;
+    uint16_t raw = 0;
     if (b & PRG32_BTN_UP) raw |= IN_UP;
     if (b & PRG32_BTN_DOWN) raw |= IN_DOWN;
     if (b & PRG32_BTN_LEFT) raw |= IN_LEFT;
@@ -59,6 +70,12 @@ void input_update(InputState *in) {
     if (b & PRG32_BTN_A) raw |= IN_A;
     if (b & PRG32_BTN_B) raw |= IN_B;
     if (b & PRG32_BTN_START) raw |= IN_START;
+    if (b & PRG32_BTN_C) raw |= IN_C;
+    if (b & PRG32_BTN_D) raw |= IN_D;
+    if (b & PRG32_BTN_L) raw |= IN_L;
+    if (b & PRG32_BTN_R) raw |= IN_R;
     input_feed(in, raw, prg32_ticks_ms());
+    /* ABI 1.8: the stick (or the D-pad as +-127) as axes. */
+    input_feed_axes(in, prg32_input_axis_x(), prg32_input_axis_y());
 }
 #endif

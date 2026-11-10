@@ -116,6 +116,21 @@
 #define S_OM_GALLERIA 111
 #define S_INFO_BODY 112
 #define S_MP_PLAYERS 113
-#define S_COUNT 114
+#define S_TITLE_HELP2 114
+#define S_INV_PAGE_HELP 115
+#define S_MAP_TITLE 116
+#define S_MAP_HELP 117
+#define S_MAP_LEGEND 118
+#define S_MAP_UNKNOWN 119
+#define S_H_START 120
+#define S_H_TUNNEL 121
+#define S_H_GATE 122
+#define S_H_SHELTER 123
+#define S_H_WALL 124
+#define S_H_FORCE 125
+#define S_H_CAVITY 126
+#define S_H_STAIRS 127
+#define S_H_LAMP 128
+#define S_COUNT 129
 
 #endif

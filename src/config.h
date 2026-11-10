@@ -13,8 +13,8 @@
  * RAM window on both ESP32-C6 and QEMU, and a 64 KiB stored package limit
  * (code + AUD0 audio + Store metadata/artwork). build.sh passes
  * --cart-ram-kib to the builder and checks the final package size. */
-#define G2007_CART_RAM_KIB 64
-#define G2007_PACKAGE_LIMIT_KIB 64
+#define G2007_CART_RAM_KIB 128
+#define G2007_PACKAGE_LIMIT_KIB 128
 
 /* ---- Language variant ------------------------------------------------
  * Exactly one language is compiled into a cartridge (see docs/localization.md).
@@ -70,6 +70,8 @@
 /* ---- Simulation --------------------------------------------------------- */
 #define G2007_TICK_MS 33       /* fixed logic step (~30 Hz, deterministic)  */
 #define G2007_MAX_TICKS 4      /* catch-up limit per frame                  */
+#define G2007_HINT_MS 75000    /* an unchanged objective earns a hint      */
+#define G2007_RUMBLE_MS 41000  /* mean interval of the distant city rumble */
 #define G2007_CHORD_MS 110     /* window in which A and B form the A+B chord */
 
 /* ---- World pools -------------------------------------------------------- */

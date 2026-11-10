@@ -15,7 +15,11 @@
 #define TEX_CEILING_TUF 10
 #define TEX_WATER_DARK 11
 #define TEX_METAL_RUST 12
-#define TEX_COUNT 13
+#define TEX_TUF_STRATA 13
+#define TEX_TUF_STRATA_DARK 14
+#define TEX_FLOOR_BASALT 15
+#define TEX_TUF_VAULT 16
+#define TEX_COUNT 17
 
 #define PAT_ROUGH 0
 #define PAT_BLOCKS 1
@@ -25,7 +29,10 @@
 #define PAT_SLABS 5
 #define PAT_WATER 6
 #define PAT_METAL 7
-#define PAT_COUNT 8
+#define PAT_STRATA 8
+#define PAT_BASALT 9
+#define PAT_VAULT 10
+#define PAT_COUNT 11
 
 #define MAT_TUF 0
 #define MAT_TUF_DARK 1
@@ -35,7 +42,8 @@
 #define MAT_BRICK 5
 #define MAT_WATER 6
 #define MAT_RUST 7
-#define MAT_COUNT 8
+#define MAT_BASALT 8
+#define MAT_COUNT 9
 
 #define ITEM_NONE 0
 #define ITEM_NOTEBOOK 1

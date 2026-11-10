@@ -1,7 +1,9 @@
 /* Host implementation of the PRG32 calls used by Galleria 2007.
  * The framebuffer is the 320x200 game viewport in RGB565, filled with the
- * same semantics as the firmware's indexed sprite path, so host frames are
- * pixel-identical to QEMU. Include once, after src/galleria2007.c. */
+ * same semantics as the firmware's indexed sprite path: a descriptor colour
+ * selects the system-cube cell it falls in, and the screen shows the colour
+ * installed in that cell with prg32_palette_set(). Host frames are therefore
+ * pixel-identical to QEMU, and a colour that left its cell would show. */
 #ifndef G2007_HOST_PRG32_H
 #define G2007_HOST_PRG32_H
 #include <stdio.h>
@@ -19,6 +21,22 @@ uint32_t host_rng = 12345;
 
 uint32_t prg32_ticks_ms(void) { return host_ms; }
 uint32_t prg32_input_read(void) { return host_buttons; }
+/* No stick on the host: the D-pad reads +-127, as on boards without one. */
+int32_t host_axis_x, host_axis_y;
+int32_t prg32_input_axis_x(void) {
+    if (host_axis_x) return host_axis_x;
+    return (host_buttons & PRG32_BTN_RIGHT) ? 127 : (host_buttons & PRG32_BTN_LEFT) ? -127 : 0;
+}
+int32_t prg32_input_axis_y(void) {
+    if (host_axis_y) return host_axis_y;
+    return (host_buttons & PRG32_BTN_DOWN) ? 127 : (host_buttons & PRG32_BTN_UP) ? -127 : 0;
+}
+uint16_t host_palette[256];
+int host_palette_sets;
+static uint8_t host_cell(uint16_t c) {
+    unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+    return (uint8_t)(16 + 36 * (r * 5 / 31) + 6 * (g * 5 / 63) + b * 5 / 31);
+}
 uint32_t prg32_random_number(uint32_t min, uint32_t max) {
     host_rng = host_rng * 1103515245u + 12345u;
     return max <= min ? min : min + (host_rng >> 8) % (max - min + 1);
@@ -31,8 +49,9 @@ void prg32_gfx_text8(int x, int y, const char *s, uint16_t fg, uint16_t bg) {
 void prg32_gfx_rect_indexed(int x, int y, int w, int h, uint8_t index) {
     for (int py = y; py < y + h; ++py)
         for (int px = x; px < x + w; ++px)
-            if ((unsigned)px < 320 && (unsigned)py < 200) host_fb[py][px] = g_pal565[index];
+            if ((unsigned)px < 320 && (unsigned)py < 200) host_fb[py][px] = host_palette[index];
 }
+void prg32_gfx_clear_indexed(uint8_t index) { prg32_gfx_rect_indexed(0, 0, 320, 200, index); }
 void prg32_sprite_draw_indexed(int x, int y, const prg32_indexed_sprite_t *s, uint32_t frame) {
     (void)frame;
     ++host_blits;
@@ -41,17 +60,16 @@ void prg32_sprite_draw_indexed(int x, int y, const prg32_indexed_sprite_t *s, ui
             uint8_t i = s->pixels[r * s->width + c];
             int px = x + c, py = y + r;
             if ((unsigned)px < 320 && (unsigned)py < 200 && i < s->palette_count)
-                host_fb[py][px] = s->palette[i];
+                host_fb[py][px] = host_palette[host_cell(s->palette[i])];
         }
 }
 void prg32_audio_note(uint8_t ch, uint8_t ins, uint8_t note, uint8_t vol, uint32_t ms) {
     (void)ch; (void)ins; (void)note; (void)vol; (void)ms; ++host_notes;
 }
 void prg32_audio_note_off(uint8_t ch) { (void)ch; }
-int host_palette_sets;
 uint32_t host_features = PRG32_FEATURE_AUDIO | PRG32_FEATURE_AUDIO_PLUS | PRG32_FEATURE_MULTIPLAYER | PRG32_FEATURE_SPRITES;
 uint32_t g2007_host_features(void) { return host_features; }
-void prg32_palette_set(uint8_t index, uint16_t rgb565) { (void)index; (void)rgb565; ++host_palette_sets; }
+void prg32_palette_set(uint8_t index, uint16_t rgb565) { host_palette[index] = rgb565; ++host_palette_sets; }
 int host_stereo = 1, host_pan_calls, host_pan_left, host_pan_right, host_last_pan;
 prg32_audio_mode_t prg32_audio_get_mode(void) {
     return host_stereo ? PRG32_AUDIO_MODE_STEREO : PRG32_AUDIO_MODE_MONO;
@@ -77,6 +95,8 @@ int prg32_multiplayer_set_local_state(int16_t x, int16_t y, uint16_t sprite, uin
     return 0;
 }
 int prg32_multiplayer_set_input(uint32_t input) { host_local.input = input & 0x7fu; return 0; }
+uint32_t host_local_id = 0x4207;
+uint32_t prg32_multiplayer_local_player_id(void) { return host_mp_joined ? host_local_id : 0; }
 int prg32_multiplayer_get_peer_count(void) { return host_peer_count; }
 int prg32_multiplayer_get_peer(int i, prg32_player_state_t *out) {
     if (i < 0 || i >= host_peer_count) return -1;

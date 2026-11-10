@@ -4,7 +4,7 @@
 
 #define TRACK_EXPLORATION 0
 #define TRACK_EXPLORATION_BPM 84
-#define TRACK_EXPLORATION_STEPS 128
+#define TRACK_EXPLORATION_STEPS 256
 #define TRACK_DISCOVERY 1
 #define TRACK_DISCOVERY_BPM 96
 #define TRACK_DISCOVERY_STEPS 40
@@ -20,6 +20,9 @@
 #define TRACK_MEMORY 5
 #define TRACK_MEMORY_BPM 66
 #define TRACK_MEMORY_STEPS 128
+#define TRACK_TITLE 6
+#define TRACK_TITLE_BPM 72
+#define TRACK_TITLE_STEPS 128
 #define INSTR_BASS 0
 #define INSTR_PAD 1
 #define INSTR_LEAD 2
@@ -31,5 +34,12 @@
 #define INSTR_DRIP 8
 #define INSTR_ALERT 9
 #define INSTR_HEAVY 10
+#define INSTR_P_STONE 11
+#define INSTR_P_GRAVEL 12
+#define INSTR_P_SPLASH 13
+#define INSTR_P_DRIP 14
+#define INSTR_P_CLANK 15
+#define INSTR_P_HEART 16
+#define SAMPLE_PLAY_NOTE 60   /* base_note 72 - 12: native rate */
 
 #endif

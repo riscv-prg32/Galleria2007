@@ -11,6 +11,7 @@
 #include "inventory.h"
 #include "input.h"
 #include "ai.h"
+#include "gen/palette_ids.h"
 
 typedef enum {
     GS_TITLE = 0,
@@ -43,6 +44,12 @@ typedef struct {
     Backpack pack;
     uint8_t checkpoint;    /* SPAWN entity index                          */
     int32_t walk_cm;       /* distance accumulator for footsteps          */
+    int32_t speed;         /* forward speed (cm/s), smoothed              */
+    int32_t strafe;        /* sideways speed (cm/s, + = right), smoothed  */
+    int32_t turn_acc;      /* sub-unit turning remainder (1/16 units)     */
+    uint8_t turn_hold;     /* ticks a turn has been held (D-pad ramp)     */
+    uint16_t bob_phase;    /* head bob: 1024 per two steps                */
+    int8_t bob_z;          /* head bob offset of the eye (cm)             */
 } Player;
 
 typedef struct {
@@ -50,6 +57,7 @@ typedef struct {
     int16_t x, y;
     int16_t sector;
     uint8_t angle8;
+    uint8_t frame;         /* walking animation                           */
 } Remote;
 
 typedef struct {
@@ -90,11 +98,23 @@ typedef struct {
     Particle particles[MAX_PARTICLES];
     Remote remotes[MAX_PLAYERS - 1];
     uint8_t remote_count;
+    /* playability */
+    uint32_t visited;      /* sectors entered (bit per sector): automap    */
+    uint16_t hint_ticks;   /* ticks spent on the current objective         */
+    uint8_t hint_obj;      /* objective the hint timer refers to           */
+    uint8_t lamp_warned;   /* "torch off" hint already given               */
+    uint8_t lamp_frame;    /* LampMan's walking animation                  */
+    int32_t lamp_anim_cm;  /* distance LampMan walked, for the animation   */
+    uint16_t heart_ticks;  /* countdown to the next heartbeat              */
+    uint16_t rumble_ticks; /* countdown to the next rumble of the city     */
+    uint8_t self_tint;     /* our jacket colour as others see it (0 = solo) */
 } Game;
 
 extern Game g_game;
 
 const char *str(int id);
+/* The current objective (S_O_* string id). */
+uint8_t game_objective(const Game *g);
 
 /* Lifecycle (game.c). */
 void game_init(void);
@@ -105,6 +125,7 @@ void game_draw(void);
 void mp_init(void);
 void mp_tick(Game *g);
 int mp_peer_near(int32_t x, int32_t y, int32_t radius);
+uint8_t mp_tint_for(uint32_t id);
 
 /* UI (ui.c). */
 void ui_draw(Game *g);

@@ -48,12 +48,14 @@ static uint32_t next_record(void) {
     return netp_world_record(g_world.flags);
 }
 
-static uint8_t tint_for(uint32_t id) {
+/* Jacket colour of a player, from the server-assigned player id (the same
+ * on every console, so everyone sees the same colours). */
+uint8_t mp_tint_for(uint32_t id) {
     switch (id & 3u) {
-    case 0: return 209;   /* orange */
-    case 1: return 117;   /* light blue */
-    case 2: return 40;    /* green */
-    default: return 197;  /* magenta */
+    case 0: return PAL_TINT_0;   /* orange */
+    case 1: return PAL_TINT_1;   /* light blue */
+    case 2: return PAL_TINT_2;   /* green */
+    default: return PAL_TINT_3;  /* magenta */
     }
 }
 
@@ -69,13 +71,14 @@ void mp_tick(Game *g) {
         if (prg32_multiplayer_get_peer(i, &ps) != 0) continue;
         if (rc < MAX_PLAYERS - 1) {
             Remote *r = &g->remotes[rc++];
+            if (r->x != ps.x || r->y != ps.y) r->frame = (uint8_t)(r->frame + 1);
             r->active = 1;
             r->x = ps.x;
             r->y = ps.y;
             r->angle8 = (uint8_t)(ps.sprite & 0xFFu);
             r->light = (uint8_t)((ps.sprite & NETP_SPRITE_LIGHT) != 0);
             r->work = (uint8_t)((ps.sprite & NETP_SPRITE_WORK) != 0);
-            r->tint = tint_for(ps.player_id);
+            r->tint = mp_tint_for(ps.player_id);
             r->sector = (int16_t)world_find_sector(r->sector, ps.x, ps.y);
         }
         if (netp_accept_frame(&s_track, ps.player_id, ps.frame)) {
@@ -87,6 +90,9 @@ void mp_tick(Game *g) {
         }
     }
     g->remote_count = rc;
+    /* ABI 1.8: our own id, so the HUD can show the colour others see. */
+    uint32_t me = prg32_multiplayer_local_player_id();
+    g->self_tint = me ? mp_tint_for(me) : 0;
     if (s_hold == 0) {
         s_record = next_record();
         s_hold = G2007_NET_HOLD_TICKS;

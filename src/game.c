@@ -22,6 +22,27 @@ typedef char check_archive_strings[(S_A6_TITLE - S_A0_TITLE == 2 * (ARC_FICTION 
 #define NOISE_LOUD 40          /* x64 cm hearing radius */
 #define NOISE_SOFT 10
 
+/* Centre of the vehicle hall, orbited by the title-screen camera. */
+static int32_t g_title_cx, g_title_cy;
+static int g_title_sector;
+
+static void find_title_hall(void) {
+    for (int sct = 0; sct < MAP_SECTOR_COUNT; ++sct) {
+        const MapSector *sec = &g_map_sectors[sct];
+        if (sec->zone != ZONE_VEHICLES) continue;
+        int32_t x0 = 0x7FFF, y0 = 0x7FFF, x1 = -0x7FFF, y1 = -0x7FFF;
+        for (int w = 0; w < sec->wall_count; ++w) {
+            const MapVertex *v = &g_map_vertices[g_map_walls[sec->first_wall + w].v0];
+            x0 = fx_min(x0, v->x); x1 = fx_max(x1, v->x);
+            y0 = fx_min(y0, v->y); y1 = fx_max(y1, v->y);
+        }
+        g_title_cx = (x0 + x1) / 2;
+        g_title_cy = (y0 + y1) / 2;
+        g_title_sector = sct;
+        return;
+    }
+}
+
 static uint8_t item_name(uint8_t type) { return (uint8_t)(S_N_NOTEBOOK + type - ITEM_NOTEBOOK); }
 
 static int has_type(const Game *g, uint8_t type) { return inv_find_type(&g->player.pack, type) >= 0; }
@@ -83,6 +104,9 @@ static void new_session(Game *g) {
     g->player.light = 1;
     spawn_player(g);
     g->last_zone = 0xFF;
+    g->hint_obj = 0xFF;
+    g->rumble_ticks = (uint16_t)TICKS(G2007_RUMBLE_MS / 2);
+    g_render_seen = 0;
 }
 
 void ui_toast(Game *g, uint8_t a, uint8_t b) {
@@ -110,6 +134,17 @@ static void unlock_archive(Game *g, uint8_t arc) {
     if (arc == ARC_FICTION) ++g->secrets;
     ui_toast(g, S_M_NEW_ARCHIVE, S_NONE);
     audio_sfx(SFX_REGISTER);
+}
+
+uint8_t game_objective(const Game *g) {
+    uint32_t f = g_world.flags;
+    uint8_t zone = g_map_sectors[g->player.body.sector].zone;
+    if (inv_count(&g->player.pack) == 0 && !g->finds) return S_O_START;
+    if (!(f & WF_GATE_A_OPEN)) return (g->zones_seen & (1u << ZONE_CISTERN)) ? S_O_GATE : S_O_TUNNEL;
+    if (!(f & WF_SHELTER_CLUES_COMPLETE)) return S_O_SHELTER;
+    if (!(f & WF_WALL_IDENTIFIED)) return S_O_WALL;
+    if (!(f & WF_WALL_OPEN)) return S_O_FORCE;
+    return zone == ZONE_STAIRS ? S_O_STAIRS : S_O_CAVITY;
 }
 
 /* ------------------------------------------------------------------ */
@@ -364,36 +399,90 @@ static void update_wall_force(Game *g) {
 /* Player, triggers, antagonist                                        */
 /* ------------------------------------------------------------------ */
 
+/* Footstep sound of the floor under the player. */
+static uint8_t floor_step(int sector) {
+    switch (g_map_sectors[sector].floor_tex) {
+    case TEX_FLOOR_RUBBLE: return STEP_GRAVEL;
+    case TEX_WATER_DARK: return STEP_WATER;
+    default: return STEP_STONE;
+    }
+}
+
+/* Smooth a speed towards its target: quick to start, quicker to stop. */
+static int32_t approach(int32_t v, int32_t target) {
+    int32_t d = target - v;
+    int stopping = target == 0 || (target ^ v) < 0;
+    v += stopping ? d / 2 : d * 3 / 8;
+    if (fx_abs(target - v) < 8) v = target;
+    return v;
+}
+
 static void update_player(Game *g) {
     Player *p = &g->player;
     const InputState *in = &g->in;
-    int32_t turn = (G2007_TURN_UNITS_S * G2007_TICK_MS) / 1000;
-    if (in->held & IN_LEFT) p->angle = (p->angle + turn) & ANG_MASK;
-    if (in->held & IN_RIGHT) p->angle = (p->angle - turn) & ANG_MASK;
-    int dir = (in->held & IN_UP) ? 1 : ((in->held & IN_DOWN) ? -1 : 0);
-    if (dir) {
-        int32_t step = (G2007_WALK_CM_S * G2007_TICK_MS * 256) / 1000 * dir;
-        if (dir < 0) step = step * 2 / 3;
-        int32_t mx = (fx_cos(p->angle) * step) >> FX_SHIFT;
-        int32_t my = (fx_sin(p->angle) * step) >> FX_SHIFT;
+    /* Turning follows the stick proportionally. A D-pad reads +-127 and
+     * ramps from 59 % to full speed in a quarter of a second, so short taps
+     * aim precisely and a long press still turns quickly. */
+    int ax = in->ax;
+    if (ax) { if (p->turn_hold < 8) ++p->turn_hold; } else { p->turn_hold = 0; }
+    int32_t turn_max16 = (G2007_TURN_UNITS_S * G2007_TICK_MS * 16) / 1000;
+    p->turn_acc -= turn_max16 * ax * (9 + p->turn_hold) / (127 * 17);
+    int32_t whole = p->turn_acc / 16;                       /* towards zero */
+    p->turn_acc -= whole * 16;
+    p->angle = (p->angle + whole) & ANG_MASK;
+    if (!ax) p->turn_acc = 0;
+    /* Walking (stick or UP/DOWN) and strafing (L/R), with a little inertia. */
+    int32_t fwd = -in->ay;
+    int32_t target = G2007_WALK_CM_S * fwd / 127;
+    if (target < 0) target = target * 2 / 3;
+    int side = ((in->held & IN_R) ? 1 : 0) - ((in->held & IN_L) ? 1 : 0);
+    p->speed = approach(p->speed, target);
+    p->strafe = approach(p->strafe, side * G2007_WALK_CM_S * 3 / 4);
+    if (p->speed || p->strafe) {
+        int32_t f = p->speed * G2007_TICK_MS * 256 / 1000, r = p->strafe * G2007_TICK_MS * 256 / 1000;
+        int32_t c = fx_cos(p->angle), sn = fx_sin(p->angle);
+        int32_t mx = (c * f + sn * r) >> FX_SHIFT;          /* right = (sin, -cos) */
+        int32_t my = (sn * f - c * r) >> FX_SHIFT;
         if (world_try_move(&p->body, mx, my, MOVER_PLAYER) ||
             world_try_move(&p->body, mx, 0, MOVER_PLAYER) ||
             world_try_move(&p->body, 0, my, MOVER_PLAYER)) {
-            p->walk_cm += fx_abs(step) >> 8;
+            int32_t moved = (fx_abs(mx) + fx_abs(my)) >> 8;
+            p->walk_cm += moved;
+            p->bob_phase = (uint16_t)(p->bob_phase + moved * 1024 / 150);
             if (p->walk_cm > 75) {
                 p->walk_cm = 0;
-                audio_sfx(SFX_STEP);
+                audio_step(floor_step(p->body.sector));
             }
+        } else {
+            p->speed = p->strafe = 0;
         }
     }
-    int32_t target = g_map_sectors[p->body.sector].floor_z + G2007_EYE_HEIGHT;
-    p->eye_z += (target - p->eye_z) / 3;
-    if (fx_abs(target - p->eye_z) < 3) p->eye_z = target;
-    if (in->act_b) {
+    /* Head bob: +-3 cm, two steps per cycle, fading out when stopping. */
+    int32_t pace = fx_max(fx_abs(p->speed), fx_abs(p->strafe));
+    p->bob_z = (int8_t)(pace > 40 ? (fx_sin(p->bob_phase & ANG_MASK) * 3 * pace / G2007_WALK_CM_S) >> FX_SHIFT : 0);
+    int32_t eye = g_map_sectors[p->body.sector].floor_z + G2007_EYE_HEIGHT;
+    p->eye_z += (eye - p->eye_z) / 3;
+    if (fx_abs(eye - p->eye_z) < 3) p->eye_z = eye;
+    if (in->act_b || (in->pressed & IN_C)) {
         p->light ^= 1u;
         audio_sfx(SFX_CLICK);
     }
     if (p->boost_ticks) --p->boost_ticks;
+}
+
+/* A hint when an objective has not changed for a while. */
+static void update_hints(Game *g) {
+    uint8_t obj = game_objective(g);
+    if (obj != g->hint_obj) {
+        g->hint_obj = obj;
+        g->hint_ticks = 0;
+        return;
+    }
+    if (++g->hint_ticks >= TICKS(G2007_HINT_MS)) {
+        g->hint_ticks = 0;
+        ui_toast(g, (uint8_t)(S_H_START + (obj - S_O_START)), S_NONE);
+        audio_sfx(SFX_MENU);
+    }
 }
 
 static void update_triggers(Game *g) {
@@ -401,6 +490,7 @@ static void update_triggers(Game *g) {
     const MapSector *sec = &g_map_sectors[p->body.sector];
     uint8_t zone = sec->zone;
     g->zones_seen |= (uint8_t)(1u << zone);
+    g->visited |= 1u << p->body.sector;
     if (sec->flags & SECF_CHECKPOINT) {
         for (int e = 0; e < MAP_ENTITY_COUNT; ++e) {
             if (g_map_entities[e].kind == ENT_SPAWN && g_map_entities[e].sector == p->body.sector)
@@ -409,6 +499,7 @@ static void update_triggers(Game *g) {
     }
     if (zone != g->last_zone) {
         g->last_zone = zone;
+        audio_set_space(zone);
         if (zone == ZONE_VEHICLES && !(g_world.flags & WF_SIGHTING_DONE)) {
             /* Beat 3: a distant light crosses the hall and vanishes. */
             world_set_flags(WF_SIGHTING_DONE);
@@ -469,7 +560,33 @@ static void update_lampman(Game *g) {
     int32_t ox = lm->body.x, oy = lm->body.y;
     ai_tick(lm, &s);
     int32_t lx = lm->body.x >> 8, ly = lm->body.y >> 8;
-    if (lm->state == AI_SEE && before != AI_SEE) sfx_from(g, SFX_ALERT, lx, ly);
+    if (lm->state == AI_SEE && before != AI_SEE) {
+        sfx_from(g, SFX_ALERT, lx, ly);
+        if (!g->lamp_warned && p->light) {
+            g->lamp_warned = 1;
+            ui_toast(g, S_H_LAMP, S_NONE);
+        }
+    }
+    g->lamp_anim_cm += (fx_abs(lm->body.x - ox) + fx_abs(lm->body.y - oy)) >> 8;
+    if (g->lamp_anim_cm >= 22) {
+        g->lamp_anim_cm = 0;
+        g->lamp_frame = (uint8_t)((g->lamp_frame + 1) & 3);
+    }
+    /* Heartbeat: when he is close, or hunting you, you hear your own heart,
+     * faster as he gets nearer. */
+    if (lm->state >= AI_PATROL && g->state == GS_PLAY) {
+        int32_t dx = fx_clamp(lx - s.x, -9000, 9000), dy = fx_clamp(ly - s.y, -9000, 9000);
+        int32_t d = (int32_t)fx_isqrt((uint32_t)(dx * dx + dy * dy));
+        int hunted = lm->state == AI_SEE || lm->state == AI_CHASE;
+        if (d < 1100 || hunted) {
+            if (g->heart_ticks) {
+                --g->heart_ticks;
+            } else {
+                audio_sfx_at(SFX_HEART, 0, (uint8_t)fx_clamp(255 - d / 6, 90, 255));
+                g->heart_ticks = (uint16_t)TICKS(fx_clamp(320 + d / 2, 340, 900));
+            }
+        }
+    }
     /* His footsteps, placed in the stereo field: hear where he walks. */
     if (lm->state != AI_INACTIVE) {
         g->lamp_walk += fx_abs(lm->body.x - ox) + fx_abs(lm->body.y - oy);
@@ -509,7 +626,7 @@ static void choose_music(Game *g) {
     uint8_t zone = g_map_sectors[g->player.body.sector].zone;
     const LampMan *lm = &g->lamp;
     if (g->state == GS_TITLE) {
-        m = MUS_EXPLORATION;
+        m = MUS_TITLE;
     } else if (g->state == GS_INTRO) {
         m = MUS_SILENCE;
     } else if (g->state >= GS_END) {
@@ -589,20 +706,20 @@ static void use_or_drop(Game *g) {
 
 static void update_inventory(Game *g) {
     const InputState *in = &g->in;
-    if (in->act_b || in->act_ab || (in->pressed & IN_START)) {
+    if (in->act_b || in->act_ab || (in->pressed & (IN_START | IN_D))) {
         g->state = g->inv_return;
         audio_sfx(SFX_MENU);
         return;
     }
     if (!g->archive_only && (in->pressed & (IN_LEFT | IN_RIGHT))) {
-        g->inv_page ^= 1u;
+        g->inv_page = (uint8_t)((g->inv_page + ((in->pressed & IN_RIGHT) ? 1 : 2)) % 3);
         g->inv_confirm = 0;
         audio_sfx(SFX_MENU);
     }
     if (g->inv_page == 0) {
         if (menu_move(&g->inv_sel, inv_count(&g->player.pack), in)) g->inv_confirm = 0;
         if (in->act_a) use_or_drop(g);
-    } else {
+    } else if (g->inv_page == 1) {
         menu_move(&g->arc_sel, ARC_COUNT, in);
         if (in->act_a && (g->archive & (1u << g->arc_sel))) open_archive_entry(g, g->arc_sel, GS_INVENTORY);
     }
@@ -632,13 +749,36 @@ static void update_play(Game *g, const Camera *cam) {
     const InputState *in = &g->in;
     update_player(g);
     find_target(g, cam);
-    if (in->act_ab || (in->pressed & IN_START)) {
+    if (in->act_ab || (in->pressed & (IN_START | IN_D))) {
         open_inventory(g, 0, 0, GS_PLAY);
         return;
     }
     if (in->act_a) interact(g);
     update_wall_force(g);
     update_triggers(g);
+    update_hints(g);
+    /* Now and then the city above rumbles through the tuff. */
+    if (g->rumble_ticks) {
+        --g->rumble_ticks;
+    } else {
+        audio_sfx_at(SFX_RUMBLE, (int8_t)prg32_random_number(-40, 40), 70);
+        g->rumble_ticks = (uint16_t)TICKS(G2007_RUMBLE_MS / 2 +
+                                         prg32_random_number(0, G2007_RUMBLE_MS));
+    }
+}
+
+/* Title screen: the camera drifts slowly through the vehicle hall. */
+static void update_title_camera(Game *g) {
+    Player *p = &g->player;
+    uint32_t t = g->state_ticks;
+    int32_t a = (int32_t)(t * 2) & ANG_MASK;
+    int32_t r = 260;
+    p->body.x = (int32_t)(g_title_cx + ((fx_cos(a) * r) >> FX_SHIFT)) * 256;
+    p->body.y = (int32_t)(g_title_cy + ((fx_sin(a) * r) >> FX_SHIFT)) * 256;
+    p->body.sector = (int16_t)world_find_sector(g_title_sector, p->body.x >> 8, p->body.y >> 8);
+    if (p->body.sector < 0) p->body.sector = (int16_t)g_title_sector;
+    p->angle = (a + ANG_FULL / 4 + ANG_FULL / 8) & ANG_MASK;   /* look inwards, ahead */
+    p->eye_z = g_map_sectors[p->body.sector].floor_z + G2007_EYE_HEIGHT;
 }
 
 static void tick(Game *g) {
@@ -651,9 +791,10 @@ static void tick(Game *g) {
     ++g->state_ticks;
     switch (g->state) {
     case GS_TITLE:
+        update_title_camera(g);
         menu_move(&g->menu, 2, in);
         if (in->act_a || (in->pressed & IN_START)) {
-            if (g->menu == 0) { new_session(g); g->state = GS_INTRO; }
+            if (g->menu == 0) { new_session(g); g->state = GS_INTRO; g->state_ticks = 0; }
             else open_inventory(g, 1, 1, GS_TITLE);
         }
         break;
@@ -677,7 +818,7 @@ static void tick(Game *g) {
         menu_move(&g->menu, 3, in);
         if (in->act_a) {
             if (g->menu == 0) open_inventory(g, 1, 1, GS_OUTRO);
-            else if (g->menu == 1) { new_session(g); g->state = GS_INTRO; }
+            else if (g->menu == 1) { new_session(g); g->state = GS_INTRO; g->state_ticks = 0; }
             else g->state = GS_INFO;
         }
         break;
@@ -718,6 +859,7 @@ void game_init(void) {
     for (unsigned i = 0; i < sizeof(*g); ++i) raw[i] = 0;
     render_init();
     audio_init();
+    find_title_hall();
     input_reset(&g->in);
     g->player.tag = (uint16_t)prg32_random_number(1, 65535);
     new_session(g);
@@ -780,6 +922,8 @@ static int add_ref(SpriteRef *refs, int n, int32_t x, int32_t y, int sector, int
     r->kind = kind;
     r->tint = tint;
     r->size = size;
+    r->frame = 0;
+    r->flags = 0;
     return n + 1;
 }
 
@@ -790,30 +934,40 @@ void game_draw(void) {
     Camera cam;
     cam.x = g->player.body.x >> 8;
     cam.y = g->player.body.y >> 8;
-    cam.z = g->player.eye_z;
+    cam.z = g->player.eye_z + g->player.bob_z;
     cam.angle = g->player.angle;
     cam.sector = g->player.body.sector;
     cam.beam = (uint8_t)(g->player.light ? (g->player.boost_ticks ? 2 : 1) : 0);
     if (g->state == GS_TITLE) cam.beam = 1;
+    cam.anim = (uint8_t)(g->state_ticks + g->play_ticks);
+    if (cam.anim == 0) cam.anim = 1;           /* 0 means still water */
+    int hl_item = g->state == GS_PLAY && g->target.kind == TGT_ITEM ? g->target.index : -1;
+    int hl_ent = g->state == GS_PLAY && g->target.kind == TGT_ENTITY ? g->target.index : -1;
     for (int i = 0; i < g_world.item_count; ++i) {
         const ItemInst *it = &g_world.items[i];
-        if (it->state == IS_WORLD)
+        if (it->state == IS_WORLD) {
             n = add_ref(refs, n, it->x, it->y, it->sector, 0, (uint8_t)item_sprite(it->type), SK_SPRITE, 0, 0);
+            if (i == hl_item) refs[n - 1].flags = SPRF_HIGHLIGHT;
+        }
     }
     for (int e = 0; e < MAP_ENTITY_COUNT; ++e) {
         const MapEntity *ent = &g_map_entities[e];
-        if (ent->kind != ENT_ITEM && ent->sprite != 255)
+        if (ent->kind != ENT_ITEM && ent->sprite != 255) {
             n = add_ref(refs, n, ent->x, ent->y, ent->sector, 0, ent->sprite, SK_SPRITE, 0, 0);
+            if (e == hl_ent) refs[n - 1].flags = SPRF_HIGHLIGHT;
+        }
     }
     for (int i = 0; i < g->remote_count; ++i) {
         const Remote *r = &g->remotes[i];
         n = add_ref(refs, n, r->x, r->y, r->sector, 0, SPR_PLAYER, SK_SPRITE, r->tint, 0);
+        refs[n - 1].frame = (uint8_t)(r->frame & 1);
         if (r->light) n = add_ref(refs, n, r->x, r->y, r->sector, 165, 0, SK_GLOW, 0, 5);
     }
     const LampMan *lm = &g->lamp;
     if (lm->state != AI_INACTIVE) {
         int32_t lx = lm->body.x >> 8, ly = lm->body.y >> 8;
         n = add_ref(refs, n, lx, ly, lm->body.sector, 0, SPR_LAMPMAN, SK_SPRITE, 0, 0);
+        refs[n - 1].frame = g->lamp_frame;
         n = add_ref(refs, n, lx, ly, lm->body.sector, 95, 0, SK_GLOW, 0, 7);
     }
     for (int i = 0; i < MAX_PARTICLES; ++i) {

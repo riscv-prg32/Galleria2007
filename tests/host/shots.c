@@ -76,6 +76,8 @@ int main(int argc, char **argv) {
     g_game.archive = 0x7F; g_game.inv_page = 1; frames(1, 0); shot(dir, "15_archive");
     open_archive_entry(&g_game, ARC_DISCOVERY, GS_PLAY); frames(1, 0); shot(dir, "16_read");
     g_game.state = GS_END; g_game.state_ticks = 200; frames(1, 0); shot(dir, "17_end");
+    g_game.state = GS_INVENTORY; g_game.inv_page = 2; g_game.archive_only = 0;
+    frames(1, 0);              shot(dir, "18_map");
     printf("shots written to %s (%d blits)\n", dir, host_blits);
     return 0;
 }

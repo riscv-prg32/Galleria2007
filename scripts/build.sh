@@ -16,9 +16,10 @@ set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 prg32_repo="$(cd "${PRG32_REPO:-"$repo_dir/../PRG32"}" && pwd)"
-cart_ram_kib=64          # PRG32 default "extended" profile (ESP32-C6 and QEMU)
-package_limit=65536      # stored package limit (code + audio + metadata)
-load_limit=54500         # measured QEMU limit for header + code/data + audio
+cart_ram_kib=128         # PRG32 128 KiB cartridge profile (ESP32-C6 and QEMU, ABI 1.8)
+package_limit=131072     # stored package limit of the profile (code + audio + metadata)
+load_limit=114688        # QEMU firmware 1.8 loads header + code/data + audio up to
+                         # at least 112 KiB (measured; the 1.7 limit was ~54.5 KB)
 
 if ! command -v riscv32-esp-elf-gcc >/dev/null 2>&1; then
   idf_export="${IDF_EXPORT:-$HOME/esp-idf/export.sh}"
