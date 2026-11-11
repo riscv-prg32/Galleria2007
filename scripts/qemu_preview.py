@@ -2,10 +2,11 @@
 """Run a Galleria 2007 cartridge in PRG32 QEMU with scripted input.
 
 Saves framebuffer screenshots (PNG), the firmware audio stream (WAV) and,
-with --video, a 30-second MP4 preview of actual QEMU gameplay and audio:
+with --video, an MP4 preview of actual QEMU gameplay and audio:
 
   scripts/qemu_preview.py --script smoke --out build/qemu-smoke
   scripts/qemu_preview.py --script preview --video --out build/qemu-preview
+  scripts/qemu_preview.py --script preview60 --video --seconds 60 --out build/qemu-preview60
 
 Requirements: the PRG32 QEMU firmware built in $PRG32_REPO/build-qemu
 (`python3 -m prg32 qemu build`), Espressif's qemu-riscv32, Pillow, and ffmpeg
@@ -40,8 +41,9 @@ PRG32 = Path(os.environ.get("PRG32_REPO", ROOT.parent / "PRG32")).resolve()
 CONSOLE_PORT, AUDIO_PORT, QMP_PORT = 4522, 4521, 4523
 RATE = 22050
 
-# PRG32 QEMU UART keyboard: w/s/a/d directions, j = A, k = B, Enter = START.
-KEYS = {"left": "a", "right": "d", "up": "w", "down": "s", "a": "j", "b": "k", "start": "\r"}
+# PRG32 QEMU UART keyboard (firmware 1.8): w/s/a/d directions, z = A, x = B.
+# (Firmware 1.7 used j = A, k = B; in 1.8 j is B and k is C.)
+KEYS = {"left": "a", "right": "d", "up": "w", "down": "s", "a": "z", "b": "x"}
 
 # (delay seconds, action, argument). Actions: key, hold, chord, shot.
 SCRIPTS = {
@@ -83,6 +85,43 @@ SCRIPTS = {
         (2.5, "shot", None),
     ],
 }
+# The 60-second Store preview (firmware 1.8 timing: turning is ~180 deg/s,
+# so turns are short holds): title, intro, the notebook, the access stairs
+# and tunnel_a, a glance around, the backpack with its archive and automap
+# tabs, the torch, the locked gate, then back down the tunnel to a last look
+# at the automap.
+SCRIPTS["preview60"] = [
+    (6.0, "shot", None),
+    (0.1, "shot", None),                # recording starts here: the title
+    (2.5, "key", "a"),
+    (3.5, "key", "a"),                  # skip the intro page
+    (1.0, "key", "a"),                  # take the notebook...
+    (0.6, "key", "a"),                  # ...or the camera if it was already taken
+    (1.0, "hold", ("up", 4.0)),
+    (0.3, "hold", ("left", 0.15)),
+    (0.4, "hold", ("right", 0.3)),
+    (0.4, "hold", ("left", 0.15)),
+    (0.3, "hold", ("up", 2.5)),
+    (0.5, "chord", None),               # backpack
+    (1.6, "key", "right"),              # archive tab
+    (1.8, "key", "right"),              # automap tab
+    (2.2, "key", "b"),
+    (0.8, "key", "b"),                  # torch off...
+    (2.0, "key", "b"),                  # ...and on
+    (0.4, "hold", ("up", 9.0)),         # to the gate
+    (0.3, "key", "a"),
+    (2.0, "key", "a"),
+    (0.5, "hold", ("right", 0.25)),     # about turn in four steps
+    (0.6, "hold", ("right", 0.25)),
+    (0.6, "hold", ("right", 0.25)),
+    (0.6, "hold", ("right", 0.25)),
+    (0.8, "hold", ("up", 6.0)),
+    (0.4, "key", "a"),
+    (1.8, "chord", None),
+    (1.6, "key", "right"),
+    (1.4, "key", "right"),
+    (5.0, "shot", None),
+]
 
 
 def find_qemu() -> str:
@@ -129,17 +168,20 @@ class Qmp:
                 raise RuntimeError(reply["error"])
 
 
-def framebuffer_address() -> int:
+def framebuffer_symbol() -> tuple[int, int]:
+    """Address and size of the firmware's `g_fb`. Up to firmware 1.7 it is the
+    320x240 RGB565 array itself; from 1.8 it is a 4-byte pointer to the QEMU
+    RGB panel's own framebuffer (outside the emulated SRAM)."""
     elf = PRG32 / "build-qemu/PRG32.elf"
     nm = shutil.which("riscv32-esp-elf-nm")
     if not nm:
         found = sorted(Path.home().glob(".espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-nm"))
         nm = str(found[-1]) if found else "riscv32-esp-elf-nm"
-    out = subprocess.run([nm, str(elf)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([nm, "-S", str(elf)], capture_output=True, text=True, check=True).stdout
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2] == "g_fb":
-            return int(parts[0], 16)
+        if len(parts) == 4 and parts[3] == "g_fb":
+            return int(parts[0], 16), int(parts[1], 16)
     raise SystemExit("g_fb not found in the QEMU firmware ELF")
 
 
@@ -162,7 +204,10 @@ def audio_reader(sock: socket.socket, stop: threading.Event, pcm: bytearray):
         if now >= next_credit:
             try:
                 sock.sendall(b"K")
-            except OSError:
+            except (TimeoutError, socket.timeout):
+                pass                        # credit not sent this time; retry
+            except OSError as exc:
+                print(f"audio: credit failed ({exc})", file=sys.stderr)
                 return
             next_credit += 0.02
             if next_credit < now - 0.2:
@@ -171,9 +216,11 @@ def audio_reader(sock: socket.socket, stop: threading.Event, pcm: bytearray):
             data = sock.recv(8192)
         except (TimeoutError, socket.timeout):
             continue
-        except OSError:
+        except OSError as exc:
+            print(f"audio: receive failed ({exc})", file=sys.stderr)
             return
         if not data:
+            print("audio: stream closed", file=sys.stderr)
             return
         pcm.extend(data)
 
@@ -197,8 +244,11 @@ def main() -> int:
     ap.add_argument("--cart", type=Path, default=ROOT / "dist/galleria2007-it-qemu.prg32")
     ap.add_argument("--script", choices=sorted(SCRIPTS), default="smoke")
     ap.add_argument("--out", type=Path, default=ROOT / "build/qemu-smoke")
-    ap.add_argument("--video", action="store_true", help="record frames for a 30 s MP4")
-    ap.add_argument("--fps", type=int, default=8)
+    ap.add_argument("--video", action="store_true", help="record frames for an MP4 preview")
+    ap.add_argument("--seconds", type=float, default=30.0, help="length of the MP4 preview")
+    ap.add_argument("--fps", type=int, default=8, help="framebuffer grabs per wall-clock second")
+    ap.add_argument("--time-scale", type=float, default=1.0,
+                    help="stretch every script delay and hold (QEMU runs slower than real time)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     flash_src, efuse_src = PRG32 / "build-qemu/qemu_flash.bin", PRG32 / "build-qemu/qemu_efuse.bin"
@@ -219,7 +269,7 @@ def main() -> int:
                "-drive", f"file={efuse},if=none,format=raw,id=efuse",
                "-global", "driver=nvram.esp32c3.efuse,property=drive,value=efuse",
                "-global", "driver=timer.esp32c3.timg,property=wdt_disable,value=true",
-               "-nic", "user,model=open_eth", "-display", "sdl",
+               "-nic", "user,model=open_eth,restrict=on", "-display", "sdl",
                "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",
                "-serial", f"tcp::{CONSOLE_PORT},server=on,wait=off,nodelay=on",
                "-serial", f"tcp::{AUDIO_PORT},server=on,wait=on,nodelay=on"]
@@ -235,14 +285,18 @@ def main() -> int:
             console = connect(CONSOLE_PORT, proc)
             threading.Thread(target=console_reader, args=(console, stop, transcript), daemon=True).start()
             qmp = Qmp(connect(QMP_PORT, proc))
-            fb_addr = framebuffer_address()
+            fb_sym, fb_size = framebuffer_symbol()
+            fb_addr = [None if fb_size == 4 else fb_sym]
             qmp_lock = threading.Lock()
 
             def grab(path: Path) -> None:
                 dump = tmp / "fb.raw"
                 with qmp_lock:
                     qmp.execute("stop")
-                    qmp.execute("pmemsave", val=fb_addr, size=320 * 240 * 2, filename=str(dump))
+                    if fb_addr[0] is None:      # follow the pointer once the display is up
+                        qmp.execute("pmemsave", val=fb_sym, size=4, filename=str(dump))
+                        fb_addr[0] = int.from_bytes(dump.read_bytes()[:4], "little")
+                    qmp.execute("pmemsave", val=fb_addr[0], size=320 * 240 * 2, filename=str(dump))
                     qmp.execute("cont")
                 rgb565_image(dump.read_bytes()).save(path)
 
@@ -269,9 +323,14 @@ def main() -> int:
                     if time.monotonic() >= end:
                         break
 
+            # Firmware 1.8 may open its setup menu at boot (no default slot,
+            # Wi-Fi not configured). B leaves it and autoloads the only
+            # stored cartridge; on the game's title B does nothing.
+            time.sleep(4.0)
+            tap("b")
             rec = None
             for i, (delay, action, arg) in enumerate(SCRIPTS[args.script]):
-                time.sleep(delay)
+                time.sleep(delay * args.time_scale)
                 if args.video and rec is None and i == 1:
                     audio_mark[0] = len(pcm)
                     rec = threading.Thread(target=recorder, daemon=True)
@@ -279,9 +338,12 @@ def main() -> int:
                 if action == "key":
                     tap(arg)
                 elif action == "hold":
-                    tap(arg[0], arg[1])
-                elif action == "chord":
-                    console.sendall(b"jk")      # both inside the 110 ms chord window
+                    tap(arg[0], arg[1] * args.time_scale)
+                elif action == "chord":         # A+B held together (backpack)
+                    end = time.monotonic() + 0.25
+                    while time.monotonic() < end:
+                        console.sendall(b"zx")  # both inside the 110 ms chord window
+                        time.sleep(0.03)
                     time.sleep(0.15)
                 elif action == "shot" and arg:
                     path = args.out / f"{arg}.png"
@@ -314,13 +376,22 @@ def main() -> int:
             ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
             for k, f in enumerate(frames):        # crop the firmware status bands
                 Image.open(f).crop((0, 20, 320, 220)).resize((640, 400), Image.NEAREST).save(tmp / f"v{k:05d}.png")
-            seconds = len(frames) / args.fps
+            # Frames are grabbed in wall-clock time, the audio is produced in
+            # emulated time. When QEMU runs slower than real time, play the
+            # frames at the rate that spans the audio, so both stay in sync.
+            wall = len(frames) / args.fps
+            audio_s = len(data) / 2 / RATE if pcm else wall
+            seconds = min(wall, audio_s)
+            rate = len(frames) / seconds
+            print(f"emulation speed {audio_s / wall:.2f}x real time, video {rate:.1f} fps")
             mp4 = args.out / "preview.mp4"
-            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(args.fps),
+            subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-framerate", f"{rate:.4f}",
                             "-i", str(tmp / "v%05d.png"), "-i", str(args.out / "audio.wav"),
-                            "-t", f"{min(30.0, seconds):.2f}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-t", f"{min(args.seconds, seconds):.2f}", "-c:v", "libx264", "-r", "25", "-pix_fmt", "yuv420p",
                             "-c:a", "aac", "-b:a", "96k", "-shortest", str(mp4)], check=True)
-            print(f"video {mp4} ({min(30.0, seconds):.1f} s, {len(frames)} frames)")
+            if seconds < args.seconds:
+                print(f"warning: script recorded only {seconds:.1f} s of {args.seconds:.0f}", file=sys.stderr)
+            print(f"video {mp4} ({min(args.seconds, seconds):.1f} s, {len(frames)} frames)")
         if b"loaded cartridge" not in transcript.lower() and b"cartridge" not in transcript.lower():
             print("warning: no cartridge load message in console.log", file=sys.stderr)
     return 0

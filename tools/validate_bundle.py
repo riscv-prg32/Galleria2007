@@ -12,7 +12,7 @@ Validation levels, strongest first:
 Every level also checks the rules from the Store's API documentation:
 manifest `abi` == prg32-metadata-1.0, icon/splash are PNG or JPEG, both
 `esp32c6` and `qemu` variants, unique architectures, rebuilt images within the
-64 KiB package limit. Exit code 0 means the bundle is ready for submission.
+128 KiB package limit. Exit code 0 means the bundle is ready for submission.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-LIMIT = 64 * 1024
+LIMIT = 128 * 1024    # 128 KiB cartridge profile (ABI 1.8)
 ROOT = Path(__file__).resolve().parents[1]
 
 

@@ -11,7 +11,7 @@ If you want to *adapt* the project into a new cartridge instead, read
 
 ## 1. Reference environment
 
-| Component | Version used for release 0.1.0 | Notes |
+| Component | Version used for release 0.2.0 | Notes |
 |---|---|---|
 | OS | macOS 26 (Apple Silicon) | Linux works for everything except the iOS runner |
 | PRG32 | `riscv-prg32/PRG32` `main` @ `a8669e5` | cartridge builder, ABI headers, Store tools (`687251f` produces identical bytes) |
@@ -19,7 +19,7 @@ If you want to *adapt* the project into a new cartridge instead, read
 | RISC-V toolchain | `riscv32-esp-elf-gcc` esp-14.2.0_20241119 (GCC 14.2.0) | compiler version changes code bytes |
 | Espressif QEMU | `qemu-riscv32` esp_develop_9.0.0_20240606 | QEMU runs only |
 | Python | 3.12 (any 3.9+) with Pillow 11 | generators, store art, QEMU runner |
-| ffmpeg | 7 or newer | 30-second preview video only |
+| ffmpeg | 7 or newer | 60-second preview videos only |
 | CMake + Ninja | 3.21+ | PRG32-QT headless runner only |
 | Swift | 6.x (Xcode command-line tools) | PRG32-iOS headless runner only |
 | CartridgeStore | `riscv-prg32/CartridgeStore` @ `212e060` | bundle validation only |
@@ -115,17 +115,17 @@ For each edition and target the script:
 4. builds a **portable** cartridge (`--portable`, `--required-feature sprites`,
    optional `multiplayer`, `audio`, `audio_plus`, `--cart-ram-kib 64`);
 5. attaches metadata, icon, screenshot and colophon for the architecture;
-6. enforces the three budgets (package ≤ 65,536; executable RAM ≤ 65,536;
-   QEMU load image ≤ ~54,500) and writes summaries, metadata dumps and
+6. enforces the three budgets (package ≤ 131,072; executable RAM ≤ 131,072;
+   QEMU load image ≤ ~114,688) and writes summaries, metadata dumps and
    `dist/SHA256SUMS`.
 
-Expected output (release 0.1.0):
+Expected output (release 0.2.0):
 
 ```text
-dist/galleria2007-en-esp32c6.prg32: package 54616/65536, RAM 57568/65536, load ~44924/54500
-dist/galleria2007-en-qemu.prg32:    package 54614/65536, RAM 57568/65536, load ~44924/54500
-dist/galleria2007-it-esp32c6.prg32: package 54893/65536, RAM 57756/65536, load ~45112/54500
-dist/galleria2007-it-qemu.prg32:    package 54891/65536, RAM 57756/65536, load ~45112/54500
+dist/galleria2007-en-esp32c6.prg32: package 118090/131072, RAM 113976/131072, load ~107752/114688
+dist/galleria2007-en-qemu.prg32:    package 118088/131072, RAM 113976/131072, load ~107752/114688
+dist/galleria2007-it-esp32c6.prg32: package 118360/131072, RAM 114180/131072, load ~107956/114688
+dist/galleria2007-it-qemu.prg32:    package 118358/131072, RAM 114180/131072, load ~107956/114688
 ```
 
 Build a subset with `LANGS="it" scripts/build.sh qemu`.
@@ -142,9 +142,9 @@ STORE_PYTHON=~/.venvs/cartridgestore/bin/python scripts/pack-store-bundle.sh
 Expected:
 
 ```text
-esp32c6  galleria2007-it-esp32c6.prg32  54789 bytes (+10747 free) OK [store-ingest]
-qemu     galleria2007-it-qemu.prg32     54787 bytes (+10749 free) OK [store-ingest]
-galleria2007-it-0.1.0-store.zip: READY for submission (store-ingest)
+esp32c6  galleria2007-it-esp32c6.prg32  118256 bytes (+12816 free) OK [store-ingest]
+qemu     galleria2007-it-qemu.prg32     118254 bytes (+12818 free) OK [store-ingest]
+galleria2007-it-0.2.0-store.zip: READY for submission (store-ingest)
 ```
 
 `[store-ingest]` means the bundle went through CartridgeStore's
@@ -216,20 +216,29 @@ milliseconds per frame on the PRG32-QT ESP32-C6 profile (expected averages
 for this release: 12.3 ms per full-resolution frame, 7.2 ms per moving
 frame). See [performance.md](performance.md).
 
-## 11. Screenshots and the 30-second preview
+## 11. Screenshots and the 60-second previews
 
 ```bash
 tests/run_tests.sh shots                          # build/shots/<lang>/*.png
 python3 tools/make_store_art.py                   # assets/store/*.png
-scripts/qemu_preview.py --script preview --video --out build/qemu-preview
-python3 ../PRG32/tools/validate_cartridge_media.py assets/store/screenshot-it.png build/qemu-preview/preview.mp4
-ffmpeg -y -i build/qemu-preview/preview.mp4 -c:v libx264 -crf 28 -preset slow \
-  -pix_fmt yuv420p -c:a aac -b:a 64k assets/store/preview-it.mp4
+for lang in it en; do
+  scripts/qemu_preview.py --cart dist/galleria2007-$lang-qemu.prg32 --script preview60 \
+    --video --seconds 60 --out build/qemu-preview60-$lang
+  ffmpeg -y -i build/qemu-preview60-$lang/preview.mp4 -c:v libx264 -crf 28 -preset slow \
+    -pix_fmt yuv420p -c:a aac -b:a 64k -movflags +faststart assets/store/preview-$lang.mp4
+done
 ```
 
 The preview is real QEMU gameplay (framebuffer dumped through QMP) with the
 firmware's own audio stream; video frames differ between runs because of
-emulator timing, so the MP4 is not part of the checksum list.
+emulator timing, so the MP4 is not part of the checksum list: look at a
+contact sheet before keeping a take (`ffmpeg -i preview.mp4 -vf
+"fps=1/1.5,scale=320:200,tile=8x5" -frames:v 1 sheet.png`). The runner
+prints the emulation speed; it should be ~0.99x, and video frames are
+played at the rate that spans the emulated audio so both stay in sync.
+`validate_cartridge_media.py` checks the 30-second length of the older
+`preview` script; `preview60` is checked by `tools/validate_bundle.py` and
+the Store's own ingestion instead.
 
 ## Troubleshooting
 

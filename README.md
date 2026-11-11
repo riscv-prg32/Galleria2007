@@ -12,7 +12,7 @@ opened to the public.
 
 ![Gameplay in the vehicle deposit, torch on (actual host render of the cartridge code; the 3D view is 320×160 with HUD bands above and below)](assets/store/screenshot-it.png)
 
-[30-second QEMU gameplay preview with the game's own audio](assets/store/preview-it.mp4)
+60-second QEMU gameplay previews with the game's own audio: [Italian](assets/store/preview-it.mp4), [English](assets/store/preview-en.mp4)
 
 ## What it is
 
@@ -38,7 +38,7 @@ opened to the public.
   Italian and English players meet in the same world. See
   [docs/localization.md](docs/localization.md).
 
-## Status (v0.1.0 prototype)
+## Status (v0.2.0)
 
 | Area | Status |
 |---|---|
@@ -46,7 +46,7 @@ opened to the public.
 | Host tests (unit + full solo walkthrough, both languages) | passing — `tests/run_tests.sh` |
 | QEMU boot, input, render, audio | verified on PRG32 QEMU firmware |
 | Same `.prg32` on PRG32-QT and PRG32-iOS | verified on both emulator cores (`scripts/check_hosts.sh`); position independence proven on every build |
-| Store metadata, colophon, icon, screenshot, 30 s preview, bundles | done; both bundles accepted by the Store's own ingestion code — ready for submission |
+| Store metadata, colophon, icon, screenshot, 60 s preview per edition, bundles | done; both bundles accepted by the Store's own ingestion code — ready for submission |
 | Frame rate | cartridge compute cut from ≈31 ms to ≈7 ms per moving frame (modelled); ≈23 fps estimated on the board, up from ≈13 — [docs/performance.md](docs/performance.md) |
 | Physical ESP32-C6 performance, multiplayer on boards | **pending hardware** — see [docs/acceptance.md](docs/acceptance.md) |
 | Galleria Borbonica validation of map/texts/branding | **pending partner** — see [docs/provisional.md](docs/provisional.md) |
@@ -60,9 +60,9 @@ still pending and should be completed before or right after submission.
 
 | Limit | Used | Limit |
 |---|---:|---:|
-| Executable cartridge RAM (code + data + bss) | 57,756 B | 65,536 B (PRG32 default 64 KiB profile) |
-| Stored package (code + audio + Store trailer) | 54,893 B | 65,536 B |
-| QEMU load image (header + code/data + audio) | ~45,110 B | ~54,500 B (measured by Cockroaches_Cathisteria) |
+| Executable cartridge RAM (code + data + bss) | 114,180 B | 131,072 B (PRG32 128 KiB profile, ABI 1.8) |
+| Stored package (code + audio + Store trailer) | 118,360 B | 131,072 B |
+| QEMU load image (header + code/data + audio) | ~107,956 B | ~114,688 B (measured on QEMU firmware 1.8) |
 
 ## Build
 
@@ -75,7 +75,7 @@ firmware (`python3 -m prg32 qemu build` in the PRG32 checkout).
 source ~/esp-idf/export.sh
 tests/run_tests.sh shots          # host tests + screenshots in build/shots/
 scripts/build.sh                  # dist/galleria2007-{it,en}-{esp32c6,qemu}.prg32
-scripts/pack-store-bundle.sh      # dist/galleria2007-{it,en}-0.1.0-store.zip (Store-validated)
+scripts/pack-store-bundle.sh      # dist/galleria2007-{it,en}-0.2.0-store.zip (Store-validated)
 scripts/check_hosts.sh            # run them on PRG32-QT, PRG32-iOS and QEMU
 scripts/perf.sh                   # per-frame cost table (PRG32-QT ESP32-C6 model)
 ```
@@ -100,11 +100,11 @@ ESP32-C6 board:
 python3 -m prg32 esp32c6 upload ../Galleria2007/dist/galleria2007-it-esp32c6.prg32 --url http://192.168.4.1
 ```
 
-Scripted QEMU screenshots, audio and the 30-second preview:
+Scripted QEMU screenshots, audio and the 60-second Store preview:
 
 ```bash
 scripts/qemu_preview.py --script smoke --out build/qemu-smoke
-scripts/qemu_preview.py --script preview --video --out build/qemu-preview
+scripts/qemu_preview.py --script preview60 --video --seconds 60 --out build/qemu-preview60
 ```
 
 ## Documentation

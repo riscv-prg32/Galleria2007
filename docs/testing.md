@@ -40,7 +40,7 @@ scripts/check_hosts.sh
    package of `PRG32_IOS_REPO` and runs every cartridge for 300 frames;
 4. QEMU firmware smoke run for each QEMU cartridge.
 
-Last run (2026-10-01, clean clones of PRG32-QT `d2f139b` and PRG32-iOS
+Earlier run (release 0.1.0, 2026-10-01, clean clones of PRG32-QT `d2f139b` and PRG32-iOS
 `f0c1cdb`): all four cartridges passed on every host. The earlier build that
 *required* multiplayer was rejected by PRG32-iOS, which is why multiplayer is
 now optional ([portability.md](portability.md)).
@@ -56,15 +56,27 @@ measures instructions and modelled milliseconds per frame on the PRG32-QT
 ```bash
 scripts/qemu_preview.py --script smoke --out build/qemu-smoke
 scripts/qemu_preview.py --script preview --video --out build/qemu-preview
+scripts/qemu_preview.py --script preview60 --video --seconds 60 --out build/qemu-preview60
 python3 ../PRG32/tools/validate_cartridge_media.py assets/store/screenshot-it.png build/qemu-preview/preview.mp4
 ```
 
 The runner stages the cartridge into a *copy* of the QEMU flash image, drives
-the PRG32 UART keyboard (`w/a/s/d`, `j` = A, `k` = B, `jk` = A+B), dumps the
-firmware framebuffer through QMP `pmemsave`, records the firmware PCM stream
-and, with `--video`, encodes a 30-second MP4.
+the PRG32 UART keyboard of firmware 1.8 (`w/a/s/d`, `z` = A, `x` = B, `zx`
+held = A+B; 1.7 used `j`/`k`), presses B once at boot to leave the setup
+menu (firmware 1.8 opens it when no default slot or Wi-Fi is configured;
+that autoloads the only stored cartridge), follows the firmware's `g_fb`
+pointer to the QEMU RGB panel framebuffer and dumps it through QMP
+`pmemsave`, records the firmware PCM stream and, with `--video`, encodes an
+MP4 of `--seconds` (default 30). QEMU's user network runs with
+`restrict=on`, so the firmware's multiplayer and score clients never reach
+the host's LAN.
 
-Last run (2026-10-01, PRG32 QEMU firmware built 2026-09-13, ABI hash
+Last run (2026-11-11, PRG32 QEMU firmware v1.8.0-2-g503d1db, release
+0.2.0): both editions loaded (`91432 bytes code, 114180 bytes memory, 16396
+bytes audio` for Italian), emulation ran at 0.99x real time and the 60 s
+`preview60` takes of both editions were kept as `assets/store/preview-*.mp4`.
+
+Earlier run (release 0.1.0, 2026-10-01, PRG32 QEMU firmware built 2026-09-13, ABI hash
 `0x260f6136`): the Italian cartridge loaded (`42304 bytes code, 57756 bytes memory,
 2680 bytes audio`), the English one `42116 / 57568 / 2680`, title/intro/play, walking, torch toggle, A+B backpack and
 turning all worked; the 30 s preview passed `validate_cartridge_media.py`.
@@ -79,6 +91,6 @@ to this cartridge; the earlier firmware with the same ABI was used.
 each bundle to CartridgeStore's own `_prepare_bundle()` (the code behind
 `POST /api/publish/bundle`) when the Store repository and its Python
 requirements are available (`CARTRIDGE_STORE_REPO`, `STORE_PYTHON`), then
-checks the manifest ABI, images, architectures and the 64 KiB limit of the
+checks the manifest ABI, images, architectures and the 128 KiB limit of the
 rebuilt images. Without the Store's requirements it uses the Store's format
 module, and without the repository only structural checks.

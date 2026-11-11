@@ -17,7 +17,7 @@ do {
     try rt.initialize()
     var hashes = Set<Int>()
     for f in 0..<frames {
-        if let m = script[f] { rt.input = m }
+        if let m = script[f] { rt.setInput(mask: m) }
         try rt.frame()
         if f % 15 == 0 { hashes.insert(rt.framebuffer.rgb565Pixels().hashValue) }
         usleep(33_000)   // the cartridge's fixed 33 ms logic tick runs on wall time

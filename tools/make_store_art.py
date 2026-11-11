@@ -8,7 +8,7 @@
 
 The host framebuffer is pixel-identical to the cartridge strips, so run
 `tests/run_tests.sh shots` first. Images are palettised because the Store
-trailer counts towards the 64 KiB package limit. No concept art is used.
+trailer counts towards the 128 KiB package limit. No concept art is used.
 """
 from __future__ import annotations
 
@@ -23,42 +23,40 @@ import build_assets as ba  # noqa: E402
 import g2007_ids as ids  # noqa: E402
 
 
-def rgb(index: int):
-    return ba.rgb565_to_rgb888(ba.PAL[index])
-
-
 def icon() -> Image.Image:
-    pats = ba.patterns()
-    tuf = ba.ramp(dict(ids.MATERIALS)["TUF"])
-    img = Image.new("RGB", (64, 64), rgb(16))
-    rough = pats["ROUGH"]
+    """Tuff arch with LampMan, from the same material ramp, texture pattern and
+    sprite art that tools/build_assets.py compiles into the cartridge."""
+    rough = ba.patterns()["ROUGH"]
+    tuf = [tuple(int(v + 0.5) for v in c) for c in ba.ramp_colours(dict(ids.MATERIALS)["TUF"])]
+    img = Image.new("RGB", (64, 64), (0, 0, 0))
     # Tuff arch: textured frame with a dark tunnel mouth.
     for y in range(64):
         for x in range(64):
             dx, dy = (x - 32) / 22.0, (y - 40) / 30.0
             inside = (dx * dx + dy * dy < 1.0 and y < 40) or (abs(x - 32) < 22 and y >= 40)
             if not inside:
-                lum = rough[y % 32][x % 32]
+                lum = rough[y % len(rough)][x % len(rough[0])]
                 shade = max(1, min(15, lum * (12 - abs(x - 32) // 6) // 12))
-                img.putpixel((x, y), rgb(tuf[shade]))
-    # LampMan in the dark, holding his lamp: the sprite itself, enlarged.
-    infos, pixels, pals = ba.build_sprites()
-    info = infos[ids.SPRITES.index("LAMPMAN")]
-    pal = pals[ids.SPRITES.index("LAMPMAN")]
-    for y in range(info["h"]):
-        for x in range(info["w"]):
-            b = pixels[info["off"] + (y * info["w"] + x) // 2]
+                img.putpixel((x, y), tuf[shade])
+    # LampMan in the dark, holding his lamp: the first frame of his sprite.
+    infos, pixels, pals = ba.build_sprites(ba.Palette())
+    k = ids.SPRITES.index("LAMPMAN")
+    info, pal = infos[k], pals[k]
+    w, h = info["w"], info["h"]
+    scale = max(1, min(40 // w, 34 // h)) if w <= 40 and h <= 34 else 1
+    sprite = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    for y in range(h):
+        for x in range(w):
+            b = pixels[info["off"] + (y * w + x) // 2]
             v = (b >> 4) if x % 2 == 0 else (b & 15)
             if v:
-                img.putpixel((24 + x, 30 + y), rgb(pal[v]))
-    # Lamp glow.
-    for y in range(64):
-        for x in range(64):
-            d2 = (x - 26) ** 2 + (y - 47) ** 2
-            if d2 <= 2:
-                img.putpixel((x, y), rgb(1))
-            elif d2 <= 9 and (x + y) % 2 == 0:
-                img.putpixel((x, y), rgb(228))
+                sprite.putpixel((x, y), tuple(pal[v - 1]) + (255,))
+    if w > 40 or h > 34:
+        f = min(40 / w, 34 / h)
+        sprite = sprite.resize((max(1, int(w * f)), max(1, int(h * f))), Image.NEAREST)
+    elif scale > 1:
+        sprite = sprite.resize((w * scale, h * scale), Image.NEAREST)
+    img.paste(sprite, (32 - sprite.width // 2, 64 - sprite.height), sprite)
     return img
 
 

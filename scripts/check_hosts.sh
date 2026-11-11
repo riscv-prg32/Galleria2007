@@ -55,11 +55,14 @@ fi
 echo "== PRG32-iOS"
 if [[ -d "$ios" ]] && command -v swift >/dev/null; then
   echo "PRG32-iOS $(git -C "$ios" rev-parse --short HEAD 2>/dev/null)"
-  (cd "$repo/tools/ios-headless" && PRG32_IOS_REPO="$(cd "$ios" && pwd)" swift build -c release >/dev/null) &&
-  for c in "${carts[@]}"; do
-    "$repo/tools/ios-headless/.build/release/ios-headless" "$c" 300 \
-      "$out/ios-$(basename "$c" .prg32).ppm" "${script_frames[@]}" || fail=1
-  done
+  if (cd "$repo/tools/ios-headless" && PRG32_IOS_REPO="$(cd "$ios" && pwd)" swift build -c release >/dev/null); then
+    for c in "${carts[@]}"; do
+      "$repo/tools/ios-headless/.build/release/ios-headless" "$c" 300 \
+        "$out/ios-$(basename "$c" .prg32).ppm" "${script_frames[@]}" || fail=1
+    done
+  else
+    echo "ios-headless did not build"; fail=1
+  fi
 else
   echo "skipped (no $ios or no swift)"
 fi

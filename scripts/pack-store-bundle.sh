@@ -24,6 +24,9 @@ for meta in "$repo_dir"/metadata/metadata.*.json; do
   mkdir -p "$stage"
   cp "$repo_dir/assets/store/icon.png" "$stage/icon.png"
   cp "$repo_dir/assets/store/screenshot-$lang.png" "$stage/splash.png"
+  # 60-second QEMU gameplay preview of this edition (scripts/qemu_preview.py
+  # --script preview60), shown to editors and on the cartridge page.
+  cp "$repo_dir/assets/store/preview-$lang.mp4" "$stage/preview.mp4"
   for arch in esp32c6 qemu; do
     cart="$repo_dir/dist/$name-$arch.prg32"
     [[ -f "$cart" ]] || { echo "missing $cart; run scripts/build.sh first" >&2; exit 1; }
@@ -40,7 +43,7 @@ manifest = json.loads((root / f"metadata/metadata.{lang}.json").read_text(encodi
 manifest.pop("runtime", None)
 assert manifest["abi"] == "prg32-metadata-1.0"
 manifest["colophon"] = json.loads((root / f"metadata/colophon.{lang}.json").read_text(encoding="utf-8"))
-manifest["assets"] = {"icon": "icon.png", "splash": "splash.png"}
+manifest["assets"] = {"icon": "icon.png", "splash": "splash.png", "preview": "preview.mp4"}
 manifest["architectures"] = [
     {"id": "esp32c6", "file": f"galleria2007-{lang}-esp32c6.prg32"},
     {"id": "qemu", "file": f"galleria2007-{lang}-qemu.prg32"},
