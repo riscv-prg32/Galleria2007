@@ -21,16 +21,6 @@ uint32_t host_rng = 12345;
 
 uint32_t prg32_ticks_ms(void) { return host_ms; }
 uint32_t prg32_input_read(void) { return host_buttons; }
-/* No stick on the host: the D-pad reads +-127, as on boards without one. */
-int32_t host_axis_x, host_axis_y;
-int32_t prg32_input_axis_x(void) {
-    if (host_axis_x) return host_axis_x;
-    return (host_buttons & PRG32_BTN_RIGHT) ? 127 : (host_buttons & PRG32_BTN_LEFT) ? -127 : 0;
-}
-int32_t prg32_input_axis_y(void) {
-    if (host_axis_y) return host_axis_y;
-    return (host_buttons & PRG32_BTN_DOWN) ? 127 : (host_buttons & PRG32_BTN_UP) ? -127 : 0;
-}
 uint16_t host_palette[256];
 int host_palette_sets;
 static uint8_t host_cell(uint16_t c) {

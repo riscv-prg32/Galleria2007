@@ -41,10 +41,8 @@ int main(void) {
     /* Direction edges. */
     reset(); input_feed(&in, IN_UP, 10); CHECK(in.pressed & IN_UP);
     input_feed(&in, IN_UP, 20); CHECK(!(in.pressed & IN_UP));
-    /* The D-pad doubles as a full-scale stick; the new buttons have edges. */
+    /* The D-pad gives the movement axes. */
     CHECK_EQ(in.ay, -127); CHECK_EQ(in.ax, 0);
-    input_feed(&in, IN_RIGHT | IN_C, 30); CHECK_EQ(in.ax, 127); CHECK(in.pressed & IN_C);
-    input_feed(&in, IN_RIGHT | IN_C | IN_D, 40); CHECK(!(in.pressed & IN_C)); CHECK(in.pressed & IN_D);
-    input_feed_axes(&in, -60, 30); CHECK_EQ(in.ax, -60); CHECK_EQ(in.ay, 30);
+    input_feed(&in, IN_RIGHT, 30); CHECK_EQ(in.ax, 127); CHECK_EQ(in.ay, 0);
     TEST_MAIN_END("test_input")
 }

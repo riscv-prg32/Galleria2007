@@ -420,9 +420,9 @@ static int32_t approach(int32_t v, int32_t target) {
 static void update_player(Game *g) {
     Player *p = &g->player;
     const InputState *in = &g->in;
-    /* Turning follows the stick proportionally. A D-pad reads +-127 and
-     * ramps from 59 % to full speed in a quarter of a second, so short taps
-     * aim precisely and a long press still turns quickly. */
+    /* Turning ramps from 59 % to full speed in a quarter of a second, so
+     * short taps of the D-pad aim precisely and a long press still turns
+     * quickly. */
     int ax = in->ax;
     if (ax) { if (p->turn_hold < 8) ++p->turn_hold; } else { p->turn_hold = 0; }
     int32_t turn_max16 = (G2007_TURN_UNITS_S * G2007_TICK_MS * 16) / 1000;
@@ -431,18 +431,15 @@ static void update_player(Game *g) {
     p->turn_acc -= whole * 16;
     p->angle = (p->angle + whole) & ANG_MASK;
     if (!ax) p->turn_acc = 0;
-    /* Walking (stick or UP/DOWN) and strafing (L/R), with a little inertia. */
+    /* Walking (UP/DOWN), with a little inertia. */
     int32_t fwd = -in->ay;
     int32_t target = G2007_WALK_CM_S * fwd / 127;
     if (target < 0) target = target * 2 / 3;
-    int side = ((in->held & IN_R) ? 1 : 0) - ((in->held & IN_L) ? 1 : 0);
     p->speed = approach(p->speed, target);
-    p->strafe = approach(p->strafe, side * G2007_WALK_CM_S * 3 / 4);
-    if (p->speed || p->strafe) {
-        int32_t f = p->speed * G2007_TICK_MS * 256 / 1000, r = p->strafe * G2007_TICK_MS * 256 / 1000;
-        int32_t c = fx_cos(p->angle), sn = fx_sin(p->angle);
-        int32_t mx = (c * f + sn * r) >> FX_SHIFT;          /* right = (sin, -cos) */
-        int32_t my = (sn * f - c * r) >> FX_SHIFT;
+    if (p->speed) {
+        int32_t f = p->speed * G2007_TICK_MS * 256 / 1000;
+        int32_t mx = (fx_cos(p->angle) * f) >> FX_SHIFT;
+        int32_t my = (fx_sin(p->angle) * f) >> FX_SHIFT;
         if (world_try_move(&p->body, mx, my, MOVER_PLAYER) ||
             world_try_move(&p->body, mx, 0, MOVER_PLAYER) ||
             world_try_move(&p->body, 0, my, MOVER_PLAYER)) {
@@ -454,16 +451,16 @@ static void update_player(Game *g) {
                 audio_step(floor_step(p->body.sector));
             }
         } else {
-            p->speed = p->strafe = 0;
+            p->speed = 0;
         }
     }
     /* Head bob: +-3 cm, two steps per cycle, fading out when stopping. */
-    int32_t pace = fx_max(fx_abs(p->speed), fx_abs(p->strafe));
+    int32_t pace = fx_abs(p->speed);
     p->bob_z = (int8_t)(pace > 40 ? (fx_sin(p->bob_phase & ANG_MASK) * 3 * pace / G2007_WALK_CM_S) >> FX_SHIFT : 0);
     int32_t eye = g_map_sectors[p->body.sector].floor_z + G2007_EYE_HEIGHT;
     p->eye_z += (eye - p->eye_z) / 3;
     if (fx_abs(eye - p->eye_z) < 3) p->eye_z = eye;
-    if (in->act_b || (in->pressed & IN_C)) {
+    if (in->act_b) {
         p->light ^= 1u;
         audio_sfx(SFX_CLICK);
     }
@@ -706,7 +703,7 @@ static void use_or_drop(Game *g) {
 
 static void update_inventory(Game *g) {
     const InputState *in = &g->in;
-    if (in->act_b || in->act_ab || (in->pressed & (IN_START | IN_D))) {
+    if (in->act_b || in->act_ab || (in->pressed & IN_START)) {
         g->state = g->inv_return;
         audio_sfx(SFX_MENU);
         return;
@@ -749,7 +746,7 @@ static void update_play(Game *g, const Camera *cam) {
     const InputState *in = &g->in;
     update_player(g);
     find_target(g, cam);
-    if (in->act_ab || (in->pressed & (IN_START | IN_D))) {
+    if (in->act_ab || (in->pressed & IN_START)) {
         open_inventory(g, 0, 0, GS_PLAY);
         return;
     }

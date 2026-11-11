@@ -45,7 +45,6 @@ typedef struct {
     uint8_t checkpoint;    /* SPAWN entity index                          */
     int32_t walk_cm;       /* distance accumulator for footsteps          */
     int32_t speed;         /* forward speed (cm/s), smoothed              */
-    int32_t strafe;        /* sideways speed (cm/s, + = right), smoothed  */
     int32_t turn_acc;      /* sub-unit turning remainder (1/16 units)     */
     uint8_t turn_hold;     /* ticks a turn has been held (D-pad ramp)     */
     uint16_t bob_phase;    /* head bob: 1024 per two steps                */
