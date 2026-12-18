@@ -11,10 +11,10 @@ If you want to *adapt* the project into a new cartridge instead, read
 
 ## 1. Reference environment
 
-| Component | Version used for release 0.2.0 | Notes |
+| Component | Version used for release 0.3.0 | Notes |
 |---|---|---|
 | OS | macOS 26 (Apple Silicon) | Linux works for everything except the iOS runner |
-| PRG32 | `riscv-prg32/PRG32` `main` @ `a8669e5` | cartridge builder, ABI headers, Store tools (`687251f` produces identical bytes) |
+| PRG32 | `riscv-prg32/PRG32` `development` @ `5515f6e` (ABI 1.20) | cartridge builder, ABI headers, Store tools; `tools/prg32_cli.py` stamps ABI 1.18 |
 | ESP-IDF | v5.4 | provides the toolchain |
 | RISC-V toolchain | `riscv32-esp-elf-gcc` esp-14.2.0_20241119 (GCC 14.2.0) | compiler version changes code bytes |
 | Espressif QEMU | `qemu-riscv32` esp_develop_9.0.0_20240606 | QEMU runs only |
@@ -22,9 +22,9 @@ If you want to *adapt* the project into a new cartridge instead, read
 | ffmpeg | 7 or newer | 60-second preview videos only |
 | CMake + Ninja | 3.21+ | PRG32-QT headless runner only |
 | Swift | 6.x (Xcode command-line tools) | PRG32-iOS headless runner only |
-| CartridgeStore | `riscv-prg32/CartridgeStore` @ `212e060` | bundle validation only |
-| PRG32-QT | `riscv-prg32/PRG32-QT` @ `d2f139b` | host compatibility check, performance model |
-| PRG32-iOS | `riscv-prg32/PRG32-iOS` @ `f0c1cdb` | host compatibility check |
+| CartridgeStore | `riscv-prg32/CartridgeStore` @ `1a9f2d8` | bundle validation only |
+| PRG32-QT | `riscv-prg32/PRG32-QT` @ `b816d6f` (ABI 1.18) | host compatibility check, performance model |
+| PRG32-iOS | `riscv-prg32/PRG32-iOS` @ `17adacc` (ABI 1.18) | host compatibility check |
 
 Only PRG32 + ESP-IDF + Python/Pillow are needed to build the cartridges; the
 rest is for verification.
@@ -113,19 +113,19 @@ For each edition and target the script:
 3. writes a two-line wrapper selecting the language and proves position
    independence (`tools/check_relocatable.py`);
 4. builds a **portable** cartridge (`--portable`, `--required-feature sprites`,
-   optional `multiplayer`, `audio`, `audio_plus`, `--cart-ram-kib 64`);
+   optional `multiplayer`, `audio`, `audio_plus`, `--cart-ram-kib 128`);
 5. attaches metadata, icon, screenshot and colophon for the architecture;
 6. enforces the three budgets (package ≤ 131,072; executable RAM ≤ 131,072;
    QEMU load image ≤ ~114,688) and writes summaries, metadata dumps and
    `dist/SHA256SUMS`.
 
-Expected output (release 0.2.0):
+Expected output (release 0.3.0):
 
 ```text
-dist/galleria2007-en-esp32c6.prg32: package 118090/131072, RAM 113976/131072, load ~107752/114688
-dist/galleria2007-en-qemu.prg32:    package 118088/131072, RAM 113976/131072, load ~107752/114688
-dist/galleria2007-it-esp32c6.prg32: package 118360/131072, RAM 114180/131072, load ~107956/114688
-dist/galleria2007-it-qemu.prg32:    package 118358/131072, RAM 114180/131072, load ~107956/114688
+dist/galleria2007-en-esp32c6.prg32: package 121381/131072, RAM 117972/131072, load ~111396/114688
+dist/galleria2007-en-qemu.prg32:    package 121379/131072, RAM 117972/131072, load ~111396/114688
+dist/galleria2007-it-esp32c6.prg32: package 121652/131072, RAM 118176/131072, load ~111600/114688
+dist/galleria2007-it-qemu.prg32:    package 121650/131072, RAM 118176/131072, load ~111600/114688
 ```
 
 Build a subset with `LANGS="it" scripts/build.sh qemu`.
@@ -142,9 +142,9 @@ STORE_PYTHON=~/.venvs/cartridgestore/bin/python scripts/pack-store-bundle.sh
 Expected:
 
 ```text
-esp32c6  galleria2007-it-esp32c6.prg32  118256 bytes (+12816 free) OK [store-ingest]
-qemu     galleria2007-it-qemu.prg32     118254 bytes (+12818 free) OK [store-ingest]
-galleria2007-it-0.2.0-store.zip: READY for submission (store-ingest)
+esp32c6  galleria2007-it-esp32c6.prg32  121548 bytes (+9524 free) OK [store-ingest]
+qemu     galleria2007-it-qemu.prg32     121546 bytes (+9526 free) OK [store-ingest]
+galleria2007-it-0.3.0-store.zip: READY for submission (store-ingest)
 ```
 
 `[store-ingest]` means the bundle went through CartridgeStore's

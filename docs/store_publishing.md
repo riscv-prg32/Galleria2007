@@ -1,11 +1,11 @@
 # Publishing on the PRG32 Cartridge Store
 
-Release 0.2.0 ships two Store bundles, one per language edition:
+Release 0.3.0 ships two Store bundles, one per language edition:
 
 | Bundle | Store id | Contents |
 |---|---|---|
-| `dist/galleria2007-it-0.2.0-store.zip` | `org.riscv-prg32.galleria2007` | `manifest.json`, `icon.png`, `splash.png`, `preview.mp4`, `galleria2007-it-esp32c6.prg32`, `galleria2007-it-qemu.prg32` |
-| `dist/galleria2007-en-0.2.0-store.zip` | `org.riscv-prg32.galleria2007.en` | same layout, English edition |
+| `dist/galleria2007-it-0.3.0-store.zip` | `org.riscv-prg32.galleria2007` | `manifest.json`, `icon.png`, `splash.png`, `preview.mp4`, `galleria2007-it-esp32c6.prg32`, `galleria2007-it-qemu.prg32` |
+| `dist/galleria2007-en-0.3.0-store.zip` | `org.riscv-prg32.galleria2007.en` | same layout, English edition |
 
 Both were validated with CartridgeStore's own ingestion code
 (`_prepare_bundle()`, the implementation of `POST /api/publish/bundle`) and
@@ -56,9 +56,9 @@ token in the Store (`/auth/tokens`) and submits each bundle:
 
 ```bash
 cd ../PRG32
-python3 -m prg32 store publish-bundle ../Galleria2007/dist/galleria2007-it-0.2.0-store.zip \
+python3 -m prg32 store publish-bundle ../Galleria2007/dist/galleria2007-it-0.3.0-store.zip \
   --store-url https://store.prg32.uniparthenope.it/ --token "$PRG32_STORE_TOKEN"
-python3 -m prg32 store publish-bundle ../Galleria2007/dist/galleria2007-en-0.2.0-store.zip \
+python3 -m prg32 store publish-bundle ../Galleria2007/dist/galleria2007-en-0.3.0-store.zip \
   --store-url https://store.prg32.uniparthenope.it/ --token "$PRG32_STORE_TOKEN"
 ```
 
@@ -67,7 +67,7 @@ or with curl:
 ```bash
 curl -X POST https://store.prg32.uniparthenope.it/api/publish/bundle \
   -H "Authorization: Bearer $PRG32_STORE_TOKEN" \
-  -F bundle=@dist/galleria2007-it-0.2.0-store.zip
+  -F bundle=@dist/galleria2007-it-0.3.0-store.zip
 ```
 
 The Store answers `{"status": "pending", "review_required": true, ...}`.

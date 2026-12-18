@@ -38,7 +38,7 @@ opened to the public.
   Italian and English players meet in the same world. See
   [docs/localization.md](docs/localization.md).
 
-## Status (v0.2.0)
+## Status (v0.3.0)
 
 | Area | Status |
 |---|---|
@@ -81,7 +81,7 @@ firmware (`python3 -m prg32 qemu build` in the PRG32 checkout).
 source ~/esp-idf/export.sh
 tests/run_tests.sh shots          # host tests + screenshots in build/shots/
 scripts/build.sh                  # dist/galleria2007-{it,en}-{esp32c6,qemu}.prg32
-scripts/pack-store-bundle.sh      # dist/galleria2007-{it,en}-0.2.0-store.zip (Store-validated)
+scripts/pack-store-bundle.sh      # dist/galleria2007-{it,en}-0.3.0-store.zip (Store-validated)
 scripts/check_hosts.sh            # run them on PRG32-QT, PRG32-iOS and QEMU
 scripts/perf.sh                   # per-frame cost table (PRG32-QT ESP32-C6 model)
 ```

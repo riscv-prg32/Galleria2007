@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — PRG32 ABI 1.20 update
+## 0.3.0 — 2026-12-18 (PRG32 ABI 1.20 update)
 
 - **Builds for every host again.** The PRG32 SDK now stamps ABI 1.20
   (`0x5aa3dfdd`), which PRG32-QT and PRG32-iOS (ABI 1.18) refuse.
