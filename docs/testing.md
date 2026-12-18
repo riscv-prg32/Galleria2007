@@ -64,17 +64,23 @@ The runner stages the cartridge into a *copy* of the QEMU flash image, drives
 the PRG32 UART keyboard of firmware 1.8 (`w/a/s/d`, `z` = A, `x` = B, `zx`
 held = A+B; 1.7 used `j`/`k`), presses B once at boot to leave the setup
 menu (firmware 1.8 opens it when no default slot or Wi-Fi is configured;
-that autoloads the only stored cartridge), follows the firmware's `g_fb`
-pointer to the QEMU RGB panel framebuffer and dumps it through QMP
-`pmemsave`, records the firmware PCM stream and, with `--video`, encodes an
+that autoloads the only stored cartridge), reads the firmware's indexed
+game framebuffer (`g_game_fb` + `g_palette`; `g_fb` on older firmware)
+through QMP `pmemsave`, records the firmware PCM stream and, with `--video`, encodes an
 MP4 of `--seconds` (default 30). QEMU's user network runs with
 `restrict=on`, so the firmware's multiplayer and score clients never reach
 the host's LAN.
 
-Last run (2026-11-11, PRG32 QEMU firmware v1.8.0-2-g503d1db, release
-0.2.0): both editions loaded (`91432 bytes code, 114180 bytes memory, 16396
-bytes audio` for Italian), emulation ran at 0.99x real time and the 60 s
-`preview60` takes of both editions were kept as `assets/store/preview-*.mp4`.
+Last run (2026-12-18, PRG32 QEMU firmware v1.9.1-36-g9f79293, PRG32
+`5515f6e`, release 0.3.0): both editions loaded (`95076 bytes code, 118176
+bytes memory, 16396 bytes audio` for Italian, `94872 / 117972 / 16396` for
+English), emulation ran at 0.99x real time and the 60 s `preview60` takes of
+both editions were kept as `assets/store/preview-*.mp4` (the first Italian
+take lost the torch-on press to emulator timing and was redone).
+
+Release 0.2.0 run (2026-11-11, PRG32 QEMU firmware v1.8.0-2-g503d1db): both
+editions loaded (`91432 bytes code, 114180 bytes memory, 16396 bytes audio`
+for Italian) at 0.99x real time.
 
 Earlier run (release 0.1.0, 2026-10-01, PRG32 QEMU firmware built 2026-09-13, ABI hash
 `0x260f6136`): the Italian cartridge loaded (`42304 bytes code, 57756 bytes memory,
