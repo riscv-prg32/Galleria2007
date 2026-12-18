@@ -70,6 +70,20 @@ static uint8_t g_shade[MAT_COUNT][LEVELS][4][16];
  * L = min(16, (amb + torch) >> 4). */
 static uint8_t g_amb[17][64];
 static uint8_t g_torch[BANDS][64];
+/* LampMan's lantern: light added at a Manhattan distance (16 cm bins) from
+ * it, in the same units as g_amb + g_torch, falling to 0 at 7.7 m. Only the
+ * sectors in Camera.lamp_lit receive it: his own and those that see it
+ * through an open portal, so the light never leaks through rock. */
+#define LAMP_BINS 48
+static uint8_t g_lamp[LAMP_BINS];
+/* Range of view distances that can receive the lantern this frame: a floor
+ * or ceiling row outside it is farther than LAMP_BINS * 16 cm from him. */
+static int32_t g_lamp_near, g_lamp_far;
+
+static inline int lamp_light(int32_t x, int32_t y) {
+    uint32_t i = (uint32_t)(fx_abs(x - g_cam.lamp_x) + fx_abs(y - g_cam.lamp_y)) >> 4;
+    return i < LAMP_BINS ? g_lamp[i] : 0;
+}
 
 typedef struct {
     int32_t tz;
@@ -279,6 +293,10 @@ void render_init(void) {
         for (int i = 0; i < 64; ++i) g_amb[l][i] = (uint8_t)fx_min(255, l * g_fog[i]);
     for (int b = 0; b < BANDS; ++b)
         for (int i = 0; i < 64; ++i) g_torch[b][i] = (uint8_t)fx_min(255, k_band[b] * g_flash[i]);
+    for (int i = 0; i < LAMP_BINS; ++i) {
+        int t = LAMP_BINS - i;                  /* quadratic fall-off */
+        g_lamp[i] = (uint8_t)(t * t * 170 / (LAMP_BINS * LAMP_BINS));
+    }
     g_have_frame = 0;
 }
 
@@ -371,8 +389,11 @@ static void draw_wall(int col, int x, int y0, int y1, int32_t d, int tex, int u,
  * computed once and written with each row's own dither phase. The texture
  * level follows the distance; beyond G2007_FLAT_TEX_FAR the pattern's mean
  * luminance is used. Water ripples scroll with the camera's anim phase. */
-static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
-                      int base, int band, int32_t rx, int32_t ry) {
+/* `lit` is a constant in each of the two copies below: sectors without the
+ * lantern keep the plain loop, with no per-row test for it. */
+static inline __attribute__((always_inline))
+void flat_span(int col, int x, int y0, int y1, int32_t hdiff, int tex,
+               int base, int band, int32_t rx, int32_t ry, const int lit) {
     if (y0 > y1) return;
     if (hdiff <= 0) { fill_black(col, y0, y1); return; }
     const uint8_t (*shade)[4][16] = g_shade[g_tex_material[tex]];
@@ -382,8 +403,6 @@ static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
 #if G2007_TEXTURED_FLATS
     int32_t scroll = tex == TEX_WATER_DARK ? g_cam.anim : 0;
     if (scroll) g_water_drawn = 1;
-#else
-    (void)rx; (void)ry;
 #endif
     uint8_t *px = &g_strip[y0][col];
     int y = y0;
@@ -397,13 +416,24 @@ static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
             if (rows == 2) px[G2007_STRIP_W] = BLACK;
         } else {
             int i = dist >> GEN_FOG_STEP_SHIFT;
-            int light = (amb[i] + torch[i]) >> 4;
+            int light;
+            int32_t wx = 0, wy = 0;
+            if (lit && dist >= g_lamp_near && dist <= g_lamp_far) {   /* the lantern */
+                wx = g_cam.x + ((rx * dist) >> FX_SHIFT);
+                wy = g_cam.y + ((ry * dist) >> FX_SHIFT);
+                light = (amb[i] + torch[i] + lamp_light(wx, wy)) >> 4;
+            } else {
+                light = (amb[i] + torch[i]) >> 4;
+            }
             if (light > 16) light = 16;
             int lum = mean;
 #if G2007_TEXTURED_FLATS
             if (dist < G2007_FLAT_TEX_FAR && light) {
-                int32_t wx = g_cam.x + ((rx * dist) >> FX_SHIFT);
-                int32_t wy = g_cam.y + ((ry * dist) >> FX_SHIFT) + scroll;
+                if (!lit) {
+                    wx = g_cam.x + ((rx * dist) >> FX_SHIFT);
+                    wy = g_cam.y + ((ry * dist) >> FX_SHIFT);
+                }
+                wy += scroll;
                 if (dist < MIP1_CM) lum = texel(g_pat64[p], 5, (wx >> 1) & 63, (wy >> 1) & 63);
                 else if (dist < MIP2_CM) lum = texel(g_pat32[p], 4, (wx >> 2) & 31, (wy >> 2) & 31);
                 else lum = texel(g_pat16[p], 3, (wx >> 3) & 15, (wy >> 3) & 15);
@@ -421,6 +451,16 @@ static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
         y += rows;
         px += rows * G2007_STRIP_W;
     }
+}
+
+static void draw_flat(int col, int x, int y0, int y1, int32_t hdiff, int tex,
+                      int base, int band, int32_t rx, int32_t ry) {
+    flat_span(col, x, y0, y1, hdiff, tex, base, band, rx, ry, 0);
+}
+
+static void draw_flat_lit(int col, int x, int y0, int y1, int32_t hdiff, int tex,
+                          int base, int band, int32_t rx, int32_t ry) {
+    flat_span(col, x, y0, y1, hdiff, tex, base, band, rx, ry, 1);
 }
 
 static inline int32_t project_y(int32_t z, int32_t scale) {
@@ -492,11 +532,20 @@ static void render_column(int x, int col) {
         int32_t scale = (G2007_FOCAL << 8) / d;
         int base = sec->light;
         int light = light_at(base, band, d);
+        int lit = (int)((g_cam.lamp_lit >> s) & 1u);
+        if (lit) light = fx_min(16, light + (lamp_light(hx, hy) >> 4));
         int32_t yc = project_y(sec->ceil_z, scale), yf = project_y(sec->floor_z, scale);
-        draw_flat(col, x, ytop, fx_min(yc - 1, ybot), sec->ceil_z - g_cam.z,
-                  sec->ceil_tex, base, band, rx, ry);
-        draw_flat(col, x, fx_max(yf + 1, ytop), ybot, g_cam.z - sec->floor_z,
-                  sec->floor_tex, base, band, rx, ry);
+        if (lit) {
+            draw_flat_lit(col, x, ytop, fx_min(yc - 1, ybot), sec->ceil_z - g_cam.z,
+                          sec->ceil_tex, base, band, rx, ry);
+            draw_flat_lit(col, x, fx_max(yf + 1, ytop), ybot, g_cam.z - sec->floor_z,
+                          sec->floor_tex, base, band, rx, ry);
+        } else {
+            draw_flat(col, x, ytop, fx_min(yc - 1, ybot), sec->ceil_z - g_cam.z,
+                      sec->ceil_tex, base, band, rx, ry);
+            draw_flat(col, x, fx_max(yf + 1, ytop), ybot, g_cam.z - sec->floor_z,
+                      sec->floor_tex, base, band, rx, ry);
+        }
         int open = wall->neighbor >= 0 &&
                    (wall->door == DOOR_NONE || world_door_open(wall->door));
         if (!open) {
@@ -563,6 +612,7 @@ static void prepare_sprites(const SpriteRef *refs, int count) {
                                    (r->frame % info->frames) * ((info->w * info->h) >> 1));
             if (v->x1 < 0 || v->x0 >= W) continue;     /* cull before shading */
             int light = light_at(g_map_sectors[r->sector].light, beam_band(fx_clamp(sx, 0, W - 1)), tz);
+            if ((g_cam.lamp_lit >> r->sector) & 1u) light = fx_min(16, light + (lamp_light(r->x, r->y) >> 4));
             if (r->flags & SPRF_HIGHLIGHT) light = fx_min(16, light + 5);
             if (light < 2) light = 2;                  /* silhouettes stay readable */
             for (int c = 0; c < 16; ++c) {
@@ -724,6 +774,11 @@ void render_frame(const Camera *cam, const SpriteRef *refs, int count) {
         h = hash_bytes(h, &cam->z, sizeof(cam->z));
         h = hash_bytes(h, &cam->angle, sizeof(cam->angle));
         h = hash_bytes(h, &cam->beam, 1);
+        h = hash_bytes(h, &cam->lamp_lit, sizeof(cam->lamp_lit));
+        if (cam->lamp_lit) {
+            h = hash_bytes(h, &cam->lamp_x, sizeof(cam->lamp_x));
+            h = hash_bytes(h, &cam->lamp_y, sizeof(cam->lamp_y));
+        }
         if (g_water_drawn) h = hash_bytes(h, &cam->anim, 1);
         h = hash_bytes(h, &g_world.flags, sizeof(g_world.flags));
         for (int i = 0; i < count; ++i) {
@@ -751,6 +806,13 @@ void render_frame(const Camera *cam, const SpriteRef *refs, int count) {
         g_dy = fx_sin(cam->angle);
         g_rgx = g_dy;
         g_rgy = -g_dx;
+        if (cam->lamp_lit) {
+            int32_t ldx = fx_clamp(cam->lamp_x - cam->x, -20000, 20000);
+            int32_t ldy = fx_clamp(cam->lamp_y - cam->y, -20000, 20000);
+            int32_t ld = (int32_t)fx_isqrt((uint32_t)(ldx * ldx + ldy * ldy));
+            g_lamp_near = ld - LAMP_BINS * 16;
+            g_lamp_far = ld + LAMP_BINS * 16;
+        }
         g_plx = (g_rgx * (W / 2)) / G2007_FOCAL;
         g_ply = (g_rgy * (W / 2)) / G2007_FOCAL;
         prepare_sprites(refs, count);

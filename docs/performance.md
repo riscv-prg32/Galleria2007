@@ -47,6 +47,26 @@ player gets while walking (dynamic half resolution).
 
 A frame in which nothing changes costs about 0.1 ms and sends nothing.
 
+**With the lantern (2026-12).** Re-measured with `scripts/perf.sh` on the
+current PRG32-QT core (whose model differs slightly from the one above),
+before and after LampMan's lantern ([renderer.md](renderer.md#the-lantern)).
+The tunnel, cistern and shelter scenes have no LampMan and are unchanged; in
+the others he is in view and lit:
+
+| Scene | Full frame before → after | Moving frame before → after |
+|---|---:|---:|
+| tunnel | 14.6 → 14.6 | 8.1 → 8.1 |
+| cistern | 10.4 → 10.5 | 6.8 → 6.8 |
+| vehicle hall (the sighting) | 20.3 → 21.4 | 8.6 → 8.6 |
+| shelter | 12.1 → 12.1 | 9.1 → 9.1 |
+| cavity | 16.1 → 19.1 | 9.5 → 10.6 |
+| stairs | 15.0 → 15.7 | 9.0 → 10.2 |
+| **average** | **14.8 → 15.6** | **8.5 → 8.9** |
+
+The lantern's cost is paid only near LampMan, where the chase music and his
+glow matter more than a frame; the SPI transfer of the view still dominates
+on the board.
+
 ### Estimated frame time on the board
 
 | | Before | After (moving) |

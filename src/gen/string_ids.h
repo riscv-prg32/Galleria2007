@@ -131,6 +131,8 @@
 #define S_H_CAVITY 126
 #define S_H_STAIRS 127
 #define S_H_LAMP 128
-#define S_COUNT 129
+#define S_MENU_CONTINUE 129
+#define S_M_RESUMED 130
+#define S_COUNT 131
 
 #endif

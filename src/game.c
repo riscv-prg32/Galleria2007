@@ -9,6 +9,7 @@
 #include "fixed.h"
 #include "renderer.h"
 #include "audio.h"
+#include "save.h"
 #include "platform.h"
 
 Game g_game;
@@ -607,6 +608,22 @@ static void respawn_after_capture(Game *g) {
     g->state = GS_PLAY;
 }
 
+/* CONTINUE: the saved progress, back at its checkpoint. LampMan, if he was
+ * already hunting, resumes his patrol and leaves the player 6 s. */
+static void resume_session(Game *g) {
+    new_session(g);
+    if (!save_resume(g)) return;
+    spawn_player(g);
+    if (g->lamp_started) {
+        ai_place(&g->lamp, world_entity_of_kind(ENT_LAMPMAN, 0), AI_PATROL);
+        g->lamp.cooldown = TICKS(6000);
+    }
+    g->state = GS_PLAY;
+    g->state_ticks = 0;
+    ui_toast(g, S_M_RESUMED, S_NONE);
+    audio_sfx(SFX_REGISTER);
+}
+
 static void update_particles(Game *g) {
     for (int i = 0; i < MAX_PARTICLES; ++i) {
         Particle *pt = &g->particles[i];
@@ -787,14 +804,19 @@ static void tick(Game *g) {
     int confirm = in->act_a || in->act_b || in->act_ab || (in->pressed & IN_START);
     ++g->state_ticks;
     switch (g->state) {
-    case GS_TITLE:
+    case GS_TITLE: {
+        /* CONTINUE heads the menu while an unfinished game is saved. */
+        int cont = save_can_continue();
         update_title_camera(g);
-        menu_move(&g->menu, 2, in);
+        menu_move(&g->menu, 2 + cont, in);
         if (in->act_a || (in->pressed & IN_START)) {
-            if (g->menu == 0) { new_session(g); g->state = GS_INTRO; g->state_ticks = 0; }
+            int item = g->menu + !cont;          /* 0 continue, 1 play, 2 archive */
+            if (item == 0) resume_session(g);
+            else if (item == 1) { new_session(g); g->state = GS_INTRO; g->state_ticks = 0; }
             else open_inventory(g, 1, 1, GS_TITLE);
         }
         break;
+    }
     case GS_INTRO:
         if ((g->state_ticks > TICKS(800) && confirm) || g->state_ticks > TICKS(6000)) g->state = GS_PLAY;
         break;
@@ -834,6 +856,7 @@ static void tick(Game *g) {
     } else if (g->state >= GS_END) {
         mp_tick(g);
     }
+    if (g->state == GS_PLAY || g->state >= GS_END) save_tick(g);
     if (g->toast_ticks) --g->toast_ticks;
     if (g->discovery_ticks) --g->discovery_ticks;
     if (g->silence_ticks) --g->silence_ticks;
@@ -860,6 +883,7 @@ void game_init(void) {
     input_reset(&g->in);
     g->player.tag = (uint16_t)prg32_random_number(1, 65535);
     new_session(g);
+    save_boot(g);
     g->state = GS_TITLE;
 #if G2007_TEST_SCENE
     world_set_flags(G2007_TEST_FLAGS);
@@ -961,8 +985,21 @@ void game_draw(void) {
         if (r->light) n = add_ref(refs, n, r->x, r->y, r->sector, 165, 0, SK_GLOW, 0, 5);
     }
     const LampMan *lm = &g->lamp;
-    if (lm->state != AI_INACTIVE) {
+    cam.lamp_lit = 0;
+    cam.lamp_x = cam.lamp_y = 0;
+    if (lm->state != AI_INACTIVE && lm->body.sector >= 0 && g->state != GS_TITLE) {
         int32_t lx = lm->body.x >> 8, ly = lm->body.y >> 8;
+        /* His lantern lights his sector and every sector that sees it
+         * through an open portal: its glow announces him round corners. */
+        const MapSector *ls = &g_map_sectors[lm->body.sector];
+        cam.lamp_lit = 1u << lm->body.sector;
+        cam.lamp_x = lx;
+        cam.lamp_y = ly;
+        for (int w = ls->first_wall; w < ls->first_wall + ls->wall_count; ++w) {
+            const MapWall *mw = &g_map_walls[w];
+            if (mw->neighbor >= 0 && (mw->door == DOOR_NONE || world_door_open(mw->door)))
+                cam.lamp_lit |= 1u << mw->neighbor;
+        }
         n = add_ref(refs, n, lx, ly, lm->body.sector, 0, SPR_LAMPMAN, SK_SPRITE, 0, 0);
         refs[n - 1].frame = g->lamp_frame;
         n = add_ref(refs, n, lx, ly, lm->body.sector, 95, 0, SK_GLOW, 0, 7);

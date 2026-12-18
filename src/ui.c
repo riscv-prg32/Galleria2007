@@ -8,6 +8,7 @@
  * Panels darken the scene behind them instead of hiding it.
  */
 #include "game.h"
+#include "save.h"
 #include "renderer.h"
 #include "fixed.h"
 
@@ -310,9 +311,14 @@ void ui_draw(Game *g) {
         text_center(46, str(S_TITLE), C_ACCENT, C_PANEL);
         text_center(62, str(S_SUBTITLE), C_WHITE, C_PANEL);
         text_center(76, str(S_TITLE_NOTE), C_DIM, C_PANEL);
-        text_center(100, str(S_MENU_PLAY), g->menu == 0 ? C_ACCENT : C_DIM, C_PANEL);
-        text_center(114, str(S_MENU_ARCHIVE), g->menu == 1 ? C_ACCENT : C_DIM, C_PANEL);
-        text(100, g->menu == 0 ? 100 : 114, ">", C_ACCENT, C_PANEL);
+        {
+            /* CONTINUE heads the menu while an unfinished game is saved. */
+            int cont = save_can_continue(), y = cont ? 92 : 100, step = cont ? 12 : 14;
+            if (cont) text_center(y, str(S_MENU_CONTINUE), g->menu == 0 ? C_ACCENT : C_DIM, C_PANEL);
+            text_center(y + step * cont, str(S_MENU_PLAY), g->menu == cont ? C_ACCENT : C_DIM, C_PANEL);
+            text_center(y + step * (cont + 1), str(S_MENU_ARCHIVE), g->menu == cont + 1 ? C_ACCENT : C_DIM, C_PANEL);
+            text(100, y + step * g->menu, ">", C_ACCENT, C_PANEL);
+        }
         text_center(138, str(S_TITLE_HELP), C_BORDER, C_PANEL);
         text_center(150, str(S_TITLE_HELP2), C_DIM, C_PANEL);
         text(296, 189, str(S_LANG), C_DIM, C_HUD);

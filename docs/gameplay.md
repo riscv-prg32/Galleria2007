@@ -81,6 +81,26 @@ partner-approved information screen; no web access is required).
 Gate A, the grate, key B and the shortened 12-step staircase are gameplay
 devices, labelled `GAME` in the map provenance.
 
+## Autosave
+
+On hosts with the PRG32 save store (feature `saves`: the firmware, PRG32-QT,
+PRG32-iOS) the game keeps one autosave in slot 0 (`src/save.c`). Once a
+second during play it captures the progress (world flags, item instances,
+backpack, checkpoint, Archive, statistics, automap) and writes it only if it
+differs from what was last written, so the flash is written only when
+something happened; never while LampMan sees or chases the player, since a
+flash write may cost a frame. A refused write (`BUSY`, I/O) is retried a
+second later; a missing or full store turns saving off for the session.
+
+At power-on the Archive entries of the save are restored (knowledge is kept
+across power cycles, as across sessions). While the save holds an unfinished
+game the title menu starts with **CONTINUA** (*CONTINUE*): the player is put
+back at the saved checkpoint, and LampMan, if already hunting, resumes his
+patrol with the usual 6 s grace. Reaching the end card marks the save as
+finished, so CONTINUE disappears; **GIOCA** starts a new game, whose first
+autosave replaces the old one. Hosts without saves show the old two-item
+menu.
+
 ## L'Uomo della Lampada (LampMan)
 
 A fictional, human antagonist — no monsters, no weapons, no combat.

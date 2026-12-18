@@ -12,8 +12,9 @@ Requirements: the PRG32 QEMU firmware built in $PRG32_REPO/build-qemu
 (`python3 -m prg32 qemu build`), Espressif's qemu-riscv32, Pillow, and ffmpeg
 for --video. QEMU uses the SDL display with SDL's offscreen driver (the
 firmware waits for display refreshes) so no window opens. Espressif QEMU has
-no `screendump`, so frames are read from the firmware framebuffer (`g_fb`,
-320x240 RGB565) through QMP `pmemsave`.
+no `screendump`, so frames are read from the firmware framebuffer through QMP
+`pmemsave`: the indexed game area `g_game_fb` with `g_palette` (firmware of
+2026-12 on), or `g_fb` (320x240 RGB565, older firmware).
 
 Adapted from scripts/qemu_preview.py of Cockroaches_Cathisteria (PRG32
 project family, MIT). The flash image is copied to a temporary directory, so
@@ -168,21 +169,53 @@ class Qmp:
                 raise RuntimeError(reply["error"])
 
 
-def framebuffer_symbol() -> tuple[int, int]:
-    """Address and size of the firmware's `g_fb`. Up to firmware 1.7 it is the
-    320x240 RGB565 array itself; from 1.8 it is a 4-byte pointer to the QEMU
-    RGB panel's own framebuffer (outside the emulated SRAM)."""
+def firmware_symbols(*names: str) -> dict[str, tuple[int, int]]:
+    """Address and size of each named symbol of the QEMU firmware ELF."""
     elf = PRG32 / "build-qemu/PRG32.elf"
     nm = shutil.which("riscv32-esp-elf-nm")
     if not nm:
         found = sorted(Path.home().glob(".espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-nm"))
         nm = str(found[-1]) if found else "riscv32-esp-elf-nm"
     out = subprocess.run([nm, "-S", str(elf)], capture_output=True, text=True, check=True).stdout
+    found_syms = {}
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 4 and parts[3] == "g_fb":
-            return int(parts[0], 16), int(parts[1], 16)
-    raise SystemExit("g_fb not found in the QEMU firmware ELF")
+        if len(parts) == 4 and parts[3] in names:
+            found_syms[parts[3]] = (int(parts[0], 16), int(parts[1], 16))
+    return found_syms
+
+
+def framebuffer_layout() -> tuple[str, dict[str, tuple[int, int]]]:
+    """Where the firmware keeps the picture.
+
+    - "indexed" (firmware of 2026-12 on): `g_game_fb`, the 320x200 game area
+      as palette indices, and `g_palette`, 256 RGB565 colours (QEMU has no
+      ILI9341, so they are in plain little-endian order). The status bands are
+      rendered row by row while presenting and are not kept: they come out
+      black, as the game draws its own HUD inside the 320x200 area.
+    - "rgb565": `g_fb`, up to firmware 1.7 the 320x240 RGB565 array itself;
+      from 1.8 a 4-byte pointer to the QEMU RGB panel's framebuffer.
+    """
+    syms = firmware_symbols("g_fb", "g_game_fb", "g_palette")
+    if "g_game_fb" in syms and "g_palette" in syms:
+        return "indexed", syms
+    if "g_fb" in syms:
+        return "rgb565", syms
+    raise SystemExit("no framebuffer (g_game_fb or g_fb) in the QEMU firmware ELF")
+
+
+def indexed_image(pixels: bytes, palette: bytes) -> Image.Image:
+    """A 320x240 frame from the indexed game area, centred like the panel."""
+    colours = []
+    for i in range(256):
+        v = palette[2 * i] | (palette[2 * i + 1] << 8)
+        r, g, b = (v >> 11) & 31, (v >> 5) & 63, v & 31
+        colours.append(((r * 527 + 23) >> 6, (g * 259 + 33) >> 6, (b * 527 + 23) >> 6))
+    img = Image.new("RGB", (320, 240))
+    game = Image.new("RGB", (320, 200))
+    game.putdata([colours[i] for i in pixels[:320 * 200]])
+    img.paste(game, (0, 20))
+    return img
 
 
 def rgb565_image(raw: bytes) -> Image.Image:
@@ -285,20 +318,32 @@ def main() -> int:
             console = connect(CONSOLE_PORT, proc)
             threading.Thread(target=console_reader, args=(console, stop, transcript), daemon=True).start()
             qmp = Qmp(connect(QMP_PORT, proc))
-            fb_sym, fb_size = framebuffer_symbol()
-            fb_addr = [None if fb_size == 4 else fb_sym]
+            fb_kind, fb_syms = framebuffer_layout()
+            if fb_kind == "rgb565":
+                fb_sym, fb_size = fb_syms["g_fb"]
+                fb_addr = [None if fb_size == 4 else fb_sym]
             qmp_lock = threading.Lock()
 
             def grab(path: Path) -> None:
                 dump = tmp / "fb.raw"
                 with qmp_lock:
                     qmp.execute("stop")
-                    if fb_addr[0] is None:      # follow the pointer once the display is up
-                        qmp.execute("pmemsave", val=fb_sym, size=4, filename=str(dump))
-                        fb_addr[0] = int.from_bytes(dump.read_bytes()[:4], "little")
-                    qmp.execute("pmemsave", val=fb_addr[0], size=320 * 240 * 2, filename=str(dump))
+                    if fb_kind == "indexed":
+                        pal = tmp / "pal.raw"
+                        addr, size = fb_syms["g_game_fb"]
+                        qmp.execute("pmemsave", val=addr, size=size, filename=str(dump))
+                        addr, size = fb_syms["g_palette"]
+                        qmp.execute("pmemsave", val=addr, size=size, filename=str(pal))
+                    else:
+                        if fb_addr[0] is None:      # follow the pointer once the display is up
+                            qmp.execute("pmemsave", val=fb_sym, size=4, filename=str(dump))
+                            fb_addr[0] = int.from_bytes(dump.read_bytes()[:4], "little")
+                        qmp.execute("pmemsave", val=fb_addr[0], size=320 * 240 * 2, filename=str(dump))
                     qmp.execute("cont")
-                rgb565_image(dump.read_bytes()).save(path)
+                if fb_kind == "indexed":
+                    indexed_image(dump.read_bytes(), pal.read_bytes()).save(path)
+                else:
+                    rgb565_image(dump.read_bytes()).save(path)
 
             video_stop = threading.Event()
             audio_mark = [0]

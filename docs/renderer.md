@@ -99,6 +99,26 @@ lookup. With the torch off, ambient
 light keeps silhouettes readable; with it on, the beam reveals texture and
 clues and makes the player visible to LampMan.
 
+### The lantern
+
+LampMan's lantern is a point light. When he is active, the game marks his
+sector and every sector joined to it by an open portal (`Camera.lamp_lit`,
+one bit per sector), so the light reaches round a corner but never through
+rock. In those sectors only, a light term from a 48-entry table (`g_lamp`,
+quadratic fall-off over 16 cm bins of Manhattan distance, 0 at 7.7 m) is
+added before the `>> 4`:
+
+```text
+L = (sector_light * fog + band(x) * flash + lamp[|x - lx| + |y - ly| >> 4]) >> 4
+```
+
+Walls take it once per column at the hit point; floors and ceilings once per
+row pair, only for rows whose view distance lies within 7.7 m of his own
+(`g_lamp_near`, `g_lamp_far`); sprites once per sprite. Flats of other
+sectors run a separate copy of the loop without the term (`draw_flat` and
+`draw_flat_lit` share `flat_span`, with `lit` a constant), so the lantern
+costs nothing when he is not in view.
+
 Sprites are shaded per sprite by scaling each cube component of their
 16-entry palette. Lamp glows (LampMan, other players' torches) are drawn
 procedurally and ignore fog, so a distant lamp is often seen before its

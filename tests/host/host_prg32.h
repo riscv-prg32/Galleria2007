@@ -94,6 +94,55 @@ int prg32_multiplayer_get_peer(int i, prg32_player_state_t *out) {
     return 0;
 }
 
+/* Engine services of ABI 1.10-1.14 (used only when host_features has the
+ * bits): bus volumes, scheduled calls, per-bus mixes, voice count. */
+int host_mix_mode, host_bus_volume[2] = {255, 255}, host_bus_sets, host_sched_calls, host_voices = 8;
+uint32_t host_audio_clock;
+int prg32_audio_set_mix_mode(uint8_t mode) { host_mix_mode = mode; return mode <= 1 ? 0 : -1; }
+void prg32_audio_set_bus_volume(uint8_t bus, uint8_t volume) {
+    if (bus < 2) host_bus_volume[bus] = volume;
+    ++host_bus_sets;
+}
+int prg32_audio_set_bus_volume_at(uint32_t at, uint8_t bus, uint8_t volume) {
+    (void)at; (void)bus; (void)volume; ++host_sched_calls; return 0;
+}
+uint32_t prg32_audio_clock_ms(void) { return host_audio_clock; }
+int prg32_audio_note_at(uint32_t at, uint8_t ch, uint8_t ins, uint8_t note, uint8_t vol, uint32_t ms) {
+    (void)at; (void)ch; (void)ins; (void)note; (void)vol; (void)ms; ++host_sched_calls; return 0;
+}
+int prg32_audio_set_channel_pan_at(uint32_t at, uint8_t ch, int8_t pan) {
+    (void)at; (void)ch; (void)pan; ++host_sched_calls; return 0;
+}
+uint8_t prg32_audio_voice_count(void) { return (uint8_t)host_voices; }
+
+/* One save slot in memory (slot 0, the autosave), as the store keeps it. */
+uint8_t host_save[PRG32_SAVE_MAX_SIZE];
+uint32_t host_save_size, host_save_schema;
+int host_save_present, host_save_writes;
+int prg32_save_write(uint32_t slot, uint32_t schema, const void *data, uint32_t size) {
+    if (slot != 0 || size > PRG32_SAVE_MAX_SIZE) return PRG32_SAVE_ERR_INVALID;
+    memcpy(host_save, data, size);
+    host_save_size = size;
+    host_save_schema = schema;
+    host_save_present = 1;
+    ++host_save_writes;
+    return 0;
+}
+int prg32_save_read(uint32_t slot, void *buffer, uint32_t capacity) {
+    if (slot != 0 || !host_save_present) return PRG32_SAVE_ERR_NOT_FOUND;
+    if (capacity < host_save_size) return PRG32_SAVE_ERR_TOO_SMALL;
+    memcpy(buffer, host_save, host_save_size);
+    return (int)host_save_size;
+}
+int prg32_save_info(uint32_t slot, prg32_save_info_t *info) {
+    if (slot != 0 || !host_save_present) return PRG32_SAVE_ERR_NOT_FOUND;
+    info->size = host_save_size;
+    info->schema = host_save_schema;
+    info->sequence = (uint32_t)host_save_writes;
+    info->timestamp = 0;
+    return 0;
+}
+
 void host_write_ppm(const char *path) {
     FILE *f = fopen(path, "wb");
     if (!f) return;

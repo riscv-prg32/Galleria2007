@@ -44,6 +44,8 @@ that *require* anything missing:
 | `audio` | ✓ | ✓ | ✓ | optional |
 | `audio_plus` (stereo) | ✓ | ✓ | ✓ | optional |
 | `multiplayer` | ✓ | ✓ | — | optional, gated at run time |
+| `saves` | ✓ | ✓ | ✓ | optional: autosave and CONTINUE (`src/save.c`) |
+| `audio_buses`, `audio_schedule`, `audio_mix`, `audio_voices` | ✓ | ✓ (firmware audio engine build) | per build | optional: ducking, fades, scheduled echoes, extra voices (`src/audio.c`) |
 
 A previous build that *required* multiplayer was rejected by PRG32-iOS
 (`Cartridge requires unavailable features 0x00000004`). Now
@@ -80,8 +82,22 @@ PRG32 firmware's 8×8 font embedded in the cartridge (`src/gen/font8.h`,
 `prg32_palette_set`, `prg32_sprite_draw_indexed`, `prg32_audio_note`,
 `prg32_audio_note_off`, `prg32_audio_play_track`, `prg32_audio_stop_track`,
 `prg32_audio_set_channel_pan`, `prg32_audio_get_mode` and the
-`prg32_multiplayer_*` group (optional). All are part of ABI 1.6 (hash
-`0x260f6136`) and implemented by every host listed above.
+`prg32_multiplayer_*` group (optional) are part of ABI 1.6. Optional, behind
+their feature bits: `prg32_save_info`, `prg32_save_read`, `prg32_save_write`
+(1.9, `saves`); `prg32_audio_set_bus_volume` (1.10); `prg32_audio_clock_ms`,
+`prg32_audio_note_at` (1.11); `prg32_audio_voice_count` (1.12);
+`prg32_audio_set_mix_mode`, `prg32_audio_set_channel_pan_at`,
+`prg32_audio_set_bus_volume_at` (1.14).
+
+**Declared ABI.** The PRG32 SDK (2026-12) stamps every cartridge with ABI 1.20
+(`0x5aa3dfdd`). The firmware accepts it, but PRG32-QT and PRG32-iOS stop at
+ABI 1.18 (`0x09996dc8`) and refuse it. `tools/prg32_cli.py` therefore stamps
+the 1.18 hash, which every host accepts (the firmware lists it among its
+compatible hashes), and offers the linker only the 182 stubs of ABI 1.18: a
+call of a later entry (the microSD files of 1.19 and 1.20) does not link.
+`G2007_ABI=current scripts/build.sh` keeps the SDK's own hash, for a
+firmware-only build once the hosts catch up. `scripts/check_hosts.sh` runs the
+result on all of them.
 
 ## 6. Timing
 

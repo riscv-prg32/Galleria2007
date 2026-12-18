@@ -59,7 +59,7 @@ measure() {   # name noskip input -> "instr ms"
   } > "$out/perf_$tag.c"
   (cd "$prg32" && PRG32_REPO="$prg32" python3 "$repo/tools/prg32_cli.py" cartridge build "$out/perf_$tag.c" \
     --portable --required-feature sprites --entry-prefix galleria2007 --name "perf" \
-    --cart-ram-kib 64 --audio-block "$repo/build/audio.block" --out "$out/$tag.prg32") > "$out/$tag.log" 2>&1 \
+    --cart-ram-kib 128 --audio-block "$repo/build/audio.block" --out "$out/$tag.prg32") > "$out/$tag.log" 2>&1 \
     || { tail -3 "$out/$tag.log" >&2; exit 1; }
   local line
   line="$("$out/perf" "$out/$tag.prg32" 10 40 "0:$input")"

@@ -29,6 +29,7 @@
 #include "audio.c"
 #include "multiplayer.c"
 #include "ui.c"
+#include "save.c"
 #include "game.c"
 
 #ifndef G2007_HOST

@@ -41,6 +41,7 @@ src/
   audio.[ch]       adaptive music state machine and sound effects
   ui.c             HUD, backpack/archive, read panel, title/end screens
                    (overlay ops composed by the renderer, own font)
+  save.[ch]        autosave and CONTINUE on the PRG32 save store (optional)
   game.[ch]        game state machine, player, interaction, puzzle, triggers
   platform.h       the only include of prg32.h; host feature query
   gen/             generated headers (never edit by hand)

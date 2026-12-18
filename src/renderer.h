@@ -30,6 +30,10 @@ typedef struct {
     int16_t sector;
     uint8_t beam;         /* 0 torch off, 1 on, 2 boosted (battery)       */
     uint8_t anim;         /* water ripple phase (0 = still)               */
+    /* LampMan's lantern, a point light (docs/renderer.md#the-lantern):
+     * sectors it reaches (bit per sector, 0 = no lantern) and its place. */
+    uint32_t lamp_lit;
+    int32_t lamp_x, lamp_y;
 } Camera;
 
 enum { SK_SPRITE = 0, SK_GLOW = 1, SK_DUST = 2 };

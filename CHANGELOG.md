@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — PRG32 ABI 1.20 update
+
+- **Builds for every host again.** The PRG32 SDK now stamps ABI 1.20
+  (`0x5aa3dfdd`), which PRG32-QT and PRG32-iOS (ABI 1.18) refuse.
+  `tools/prg32_cli.py` stamps the ABI 1.18 hash (`0x09996dc8`), accepted by
+  the firmware, QEMU, PRG32-QT and PRG32-iOS, and links only the 1.18 entries,
+  so a newer call fails at build time instead of on a host
+  (`G2007_ABI=current` keeps the SDK's hash).
+- **Autosave and CONTINUE** on the PRG32 save store (ABI 1.9, `saves`,
+  optional): progress is saved to slot 0 when it changes (at most once a
+  second, never during a chase); the title offers CONTINUA/CONTINUE; Archive
+  knowledge now survives power cycles. Hosts without saves play as before.
+- **LampMan's lantern lights the tunnels**: walls, floors, ceilings and
+  sprites in his sector and in sectors open to it, so his glow shows round
+  corners before he does (also during the beat-3 sighting). Free when he is
+  not in view; see [docs/performance.md](docs/performance.md) for the cost.
+- **Audio on the engine services (all optional, with fallbacks):** music and
+  effects on separate buses with ducking under rumbles, alerts, capture and
+  finds; calm music changes fade in on the engine clock; two-tap echoes
+  scheduled to the millisecond with per-bus channel mixes (ABI 1.10–1.14);
+  echoes and drops on voices of their own where the firmware has 12+ voices
+  (ESP32-P4).
+- `scripts/qemu_preview.py` reads the firmware's indexed framebuffer
+  (`g_game_fb` + `g_palette`, firmware of 2026-12); `scripts/perf.sh` builds
+  with the 128 KiB profile again.
+- Tests: autosave/continue, engine-service audio, lantern light
+  (153 gameplay checks per language).
+
 ## 0.1.0 — 2026-10-01 (prototype, not yet published)
 
 - Portable PRG32 cartridge (ABI table, 64 KiB profile), Italian and English

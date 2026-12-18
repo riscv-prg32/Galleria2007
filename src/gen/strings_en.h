@@ -133,7 +133,9 @@ static const char g_text[] =
     "HOLD A WITH THE CROWBAR\0" /* H_FORCE */
     "FOLLOW THE DRAUGHT OF AIR\0" /* H_CAVITY */
     "KEEP CLIMBING\0" /* H_STAIRS */
-    "TORCH OFF, AND MOVE AWAY\0" /* H_LAMP */;
+    "TORCH OFF, AND MOVE AWAY\0" /* H_LAMP */
+    "CONTINUE\0" /* MENU_CONTINUE */
+    "GAME RESUMED\0" /* M_RESUMED */;
 
 static const uint16_t g_text_off[S_COUNT] = {
     0, 1, 4, 18, 50, 81, 86, 94, 126, 134, 148, 226,
@@ -146,7 +148,7 @@ static const uint16_t g_text_off[S_COUNT] = {
     1618, 1631, 1637, 1656, 1822, 1843, 1981, 2003, 2146, 2167, 2315, 2334,
     2447, 2456, 2590, 2603, 2741, 2765, 2793, 2811, 2824, 2839, 2855, 2868,
     2881, 2898, 2906, 2917, 2936, 3134, 3145, 3175, 3199, 3203, 3227, 3249,
-    3273, 3306, 3342, 3379, 3413, 3449, 3473, 3499, 3513,
+    3273, 3306, 3342, 3379, 3413, 3449, 3473, 3499, 3513, 3538, 3547,
 };
 
 #endif

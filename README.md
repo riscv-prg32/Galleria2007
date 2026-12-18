@@ -60,9 +60,15 @@ still pending and should be completed before or right after submission.
 
 | Limit | Used | Limit |
 |---|---:|---:|
-| Executable cartridge RAM (code + data + bss) | 114,180 B | 131,072 B (PRG32 128 KiB profile, ABI 1.8) |
-| Stored package (code + audio + Store trailer) | 118,360 B | 131,072 B |
-| QEMU load image (header + code/data + audio) | ~107,956 B | ~114,688 B (measured on QEMU firmware 1.8) |
+| Executable cartridge RAM (code + data + bss) | 118,176 B | 131,072 B (PRG32 128 KiB profile; declares ABI 1.18) |
+| Stored package (code + audio + Store trailer) | 121,652 B | 131,072 B |
+| QEMU load image (header + code/data + audio) | ~111,600 B | ~114,688 B (measured on QEMU firmware 1.8) |
+
+The cartridge declares ABI 1.18 (`0x09996dc8`) although it is built with the
+ABI 1.20 SDK: that is the newest hash PRG32-QT and PRG32-iOS accept, and the
+game calls nothing newer ([docs/portability.md](docs/portability.md#5-abi-calls-used)).
+Saves and the audio engine services (buses, scheduled calls, per-bus mixes,
+voice count) are optional and used only when the host advertises them.
 
 ## Build
 

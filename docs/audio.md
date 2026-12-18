@@ -89,4 +89,20 @@ Water drops at random intervals (more frequent near the cistern), footsteps
 every ~75 cm, torch click, item chimes, masonry rumble, gate creak, LampMan
 alert. Silence is a deliberate state.
 
+## Engine services
+
+The PRG32 audio engine has grown optional services (ABI 1.10–1.14). The
+cartridge reads the host's feature bits once in `audio_init()` and uses each
+one only when it is advertised; without them everything above still holds.
+
+| Service (feature) | Use in Galleria 2007 | Without it |
+|---|---|---|
+| Buses (`audio_buses`) | The tracker plays on the music bus, effects on the SFX bus. Rumbles, LampMan's alert, the capture, item chimes and Archive registrations **duck** the music bus (to 40–200 of 255) for their length | no ducking |
+| Scheduled calls + per-bus mixes (`audio_schedule` + `audio_mix`) | The ducking returns in six steps over 0.66 s on the engine clock; a calm change of music **fades in** the same way; every wet effect gets a **two-tap echo** (near wall, then far wall at 2.5 × the delay), each tap's pan and note queued for its exact millisecond, identical on every target. Per-bus mixes keep an effect's pan out of the music's channels | one echo tap, timed by the frame loop |
+| Voice count (`audio_voices`) | With 12 or more voices (32 on the ESP32-P4) the echoes play on voices 8–9 and the water drops on voice 10, so they never cut LampMan's steps or each other | echoes and drops share voices 4–7 |
+
+The scheduling queue has 32 places; one ducking uses six and an echo two, so
+a frame never fills it. Everything stays mono-safe: pans are ignored by a
+mono firmware and no information is carried by the stereo field alone.
+
 Audio budget: 2,680 bytes (6 tracks, 11 instruments, 626 events including 69 pan moves).

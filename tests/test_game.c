@@ -340,6 +340,104 @@ static void test_display_traffic(void) {
     CHECK_EQ(G2007_VIEW_Y0 + G2007_VIEW_H <= G2007_SCREEN_H, 1);
 }
 
+/* Autosave and CONTINUE on a host with the save store: progress is written
+ * once it changes (never when it did not), a new boot offers CONTINUE, and
+ * continuing restores flags, backpack and checkpoint. A finished game keeps
+ * only the Archive. */
+static void test_save_continue(void) {
+    host_features |= PRG32_FEATURE_SAVES;
+    host_save_present = 0;
+    host_save_writes = 0;
+    galleria2007_init();
+    frames(5, 0);
+    CHECK(!save_can_continue());                  /* nothing saved yet */
+    start_game();
+    CHECK(host_save_writes <= 1);                 /* the fresh game, once */
+    CHECK(take(ITEM_NOTEBOOK));
+    world_set_flags(WF_GATE_A_OPEN);
+    frames(70, 0);
+    CHECK(host_save_present);
+    CHECK_EQ(host_save_schema, G2007_SAVE_SCHEMA);
+    int writes = host_save_writes;
+    frames(120, 0);                               /* nothing changed */
+    CHECK_EQ(host_save_writes, writes);
+    uint8_t checkpoint = g_game.player.checkpoint;
+    /* Power cycle: CONTINUE heads the title menu. */
+    galleria2007_init();
+    frames(5, 0);
+    CHECK_EQ(g_game.state, GS_TITLE);
+    CHECK(save_can_continue());
+    CHECK(!(g_world.flags & WF_GATE_A_OPEN));
+    tap_a();
+    CHECK_EQ(g_game.state, GS_PLAY);
+    CHECK(g_world.flags & WF_GATE_A_OPEN);
+    CHECK(inv_find_type(&g_game.player.pack, ITEM_NOTEBOOK) >= 0);
+    CHECK_EQ(g_game.player.checkpoint, checkpoint);
+    CHECK_EQ(g_game.toast_a, S_M_RESUMED);
+    /* The end of the game: no CONTINUE, the Archive is kept. */
+    g_game.state = GS_END;
+    g_game.archive |= 1u << ARC_STEPS;
+    frames(70, 0);
+    galleria2007_init();
+    frames(5, 0);
+    CHECK(!save_can_continue());
+    CHECK(g_game.archive & (1u << ARC_STEPS));
+    host_features &= ~PRG32_FEATURE_SAVES;
+    host_save_present = 0;
+}
+
+/* Engine services (buses, scheduled calls, per-bus mixes, 32 voices):
+ * effects duck the music and echoes are scheduled on the engine clock. */
+static void test_engine_audio(void) {
+    uint32_t base = host_features;
+    host_features |= PRG32_FEATURE_AUDIO_BUSES | PRG32_FEATURE_AUDIO_SCHEDULE |
+                     PRG32_FEATURE_AUDIO_MIX | PRG32_FEATURE_AUDIO_VOICES;
+    host_voices = 32;
+    start_game();
+    CHECK_EQ(host_mix_mode, PRG32_AUDIO_MIX_PER_BUS);
+    place(200, 1300, ANG_QUARTER);
+    frames(60, 0);
+    int sched = host_sched_calls;
+    audio_sfx_at(SFX_RUMBLE, 0, 255);
+    CHECK(host_bus_volume[PRG32_AUDIO_BUS_MUSIC] < 255);  /* ducked */
+    CHECK(host_sched_calls >= sched + 6);                 /* the ramp back */
+    sched = host_sched_calls;
+    audio_sfx_at(SFX_CLANK, 0, 255);                      /* echoing in the tunnel */
+    CHECK(host_sched_calls >= sched + 2);
+    host_features = base;
+    host_voices = 8;
+    host_mix_mode = 0;
+    host_bus_volume[0] = 255;
+}
+
+static uint32_t view_luminance(void) {
+    uint32_t sum = 0;
+    for (int y = G2007_VIEW_Y0; y < G2007_VIEW_Y0 + G2007_VIEW_H; ++y)
+        for (int x = 0; x < 320; ++x) {
+            uint16_t v = host_fb[y][x];
+            sum += ((v >> 11) & 31) + ((v >> 5) & 63) / 2 + (v & 31);
+        }
+    return sum;
+}
+
+/* LampMan's lantern lights the walls and floor around him. */
+static void test_lantern_light(void) {
+    start_game();
+    place(200, 1300, ANG_QUARTER);
+    g_game.player.light = 0;
+    frames(30, 0);
+    uint32_t dark = view_luminance();
+    LampMan *lm = &g_game.lamp;
+    lm->state = AI_PATROL;
+    lm->body.x = g_game.player.body.x;
+    lm->body.y = g_game.player.body.y + 350 * 256;
+    lm->body.sector = (int16_t)world_find_sector(g_game.player.body.sector, lm->body.x >> 8, lm->body.y >> 8);
+    CHECK(lm->body.sector >= 0);
+    galleria2007_draw();
+    CHECK(view_luminance() > dark + dark / 8);
+    lm->state = AI_INACTIVE;
+}
+
 int main(void) {
     test_display_traffic();
     test_host_without_multiplayer();
@@ -347,5 +445,8 @@ int main(void) {
     test_solo_walkthrough();
     test_capture_and_recovery();
     test_multiplayer();
+    test_engine_audio();
+    test_lantern_light();
+    test_save_continue();
     TEST_MAIN_END("test_game " G2007_LANG_CODE)
 }
